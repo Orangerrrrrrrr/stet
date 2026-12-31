@@ -12,6 +12,7 @@ import {
   TokenUsage,
 } from '../adapters/types';
 import {
+  checkVerifiedCardNumerics,
   inspectRedTeamConstraints,
   repairUnclosedPunctuation,
   validateEvidenceList,
@@ -21,7 +22,7 @@ import {
   auditSingleSentence,
   buildStableSourcesPrefix,
   groupSentencesIntoBatches,
-  PARAGRAPH_BATCH_THRESHOLD_SENTENCES,
+  resolveAuditGranularity,
 } from './leftAudit';
 import { buildIsolatedPayload } from './preprocessor';
 import { buildTamperedQuoteCard, matchDirectQuotes } from './quoteMatcher';
@@ -257,6 +258,10 @@ export async function runAuditPipeline(
             ? 'RETRIED_PASSED'
             : 'PASSED'
           : 'FAILED_HALLUCINATION';
+      const numericCheck =
+        mockAudit.status === 'VERIFIED'
+          ? checkVerifiedCardNumerics(target.text, validated.items)
+          : null;
 
       const card: LeftAuditCard = {
         claim_id: `C${String(cardSeq++).padStart(2, '0')}`,
@@ -272,6 +277,8 @@ export async function runAuditPipeline(
         auto_repaired: repaired.autoRepaired,
         repaired_notes: repaired.notes,
         retried_once: retriedOnce,
+        numeric_review_needed: numericCheck?.needsReview || undefined,
+        numeric_review_notes: numericCheck?.needsReview ? numericCheck.notes : undefined,
         latency_ms: mockAudit.delay_ms,
         tokens: { prompt_tokens: 0, completion_tokens: 0 },
         case_tag: mockAudit.case_tag,
@@ -361,10 +368,7 @@ export async function runAuditPipeline(
   const argumentSentences = sentences.filter((s) => s.route === 'ARGUMENT');
 
   // Determine adaptive audit granularity (sentence-level vs paragraph-batch for long papers)
-  const auditGranularity =
-    leftCandidates.length > PARAGRAPH_BATCH_THRESHOLD_SENTENCES
-      ? 'PARAGRAPH_BATCH'
-      : 'SENTENCE';
+  const auditGranularity = resolveAuditGranularity(leftCandidates.length);
   telemetry.audit_granularity = auditGranularity;
 
   // Build deterministic sources prefix ONCE for FULL_CLOSED_BOOK Prefix Caching.

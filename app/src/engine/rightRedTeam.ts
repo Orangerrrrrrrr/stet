@@ -3,6 +3,8 @@ import {
   ApiConfig,
   AuditDomain,
   DefectTag,
+  RedTeamFlawItem,
+  RedTeamFlawSeverity,
   RedTeamResult,
   Sentence,
   SourceDoc,
@@ -32,6 +34,7 @@ interface RawRedTeamOutput {
   neutralized_proposition?: string;
   defect_tags?: DefectTag[];
   fatal_flaws?: string[];
+  flaw_items?: Array<{ text?: string; severity?: string }>;
   missing_source_roles?: string[];
   publish_redline?: string;
 }
@@ -60,16 +63,20 @@ ${negativeBlock}
 
 硬性输出约束：
 1. 禁止寒暄、禁止表扬、禁止末尾追问，严格只返回 JSON。
-2. 先剥离修辞还原为冷冰冰的 neutralized_proposition，再直击最致命漏洞。
-3. **句号锚定强制要求**：每条 fatal_flaws 必须以对应待审句子的编号 \`[Sxx]\` 开头（例如 \`[S06] ...\`），直指具体句子漏洞，严禁泛泛空话。
-4. 每条 fatal_flaws（含句号锚点前缀）控制在 35 字以内，最多 3 条；publish_redline 控制在 60 字以内（对应「${profile.ui.redlineLabel}」）。
-5. defect_tags 只能从本领域专属枚举中选取：${tagEnumStr}。
+2. 先剥离修辞还原为冷冰冰的 neutralized_proposition，再按严重程度分级列出审稿意见。
+3. **句号锚定强制要求**：每条意见必须以对应待审句子的编号 \`[Sxx]\` 开头（例如 \`[S06] ...\`），直指具体句子，严禁泛泛空话。
+4. **意见分级约束（严禁把体裁常规写法标红为致命漏洞）**：${profile.rightSeverityGuidance}
+5. 每条意见文本（含句号锚点前缀）控制在 35 字以内，最多 3 条；publish_redline 控制在 60 字以内（对应「${profile.ui.redlineLabel}」）。
+6. defect_tags 只能从本领域专属枚举中选取：${tagEnumStr}。
 
 严格输出如下 JSON：
 {
   "neutralized_proposition": "string (1句话剥离修辞的核心主张)",
   "defect_tags": [${tagEnumStr}],
-  "fatal_flaws": ["[Sxx] string (每条<=35字，最多3条，必须以[Sxx]开头锚定具体句子)"],
+  "fatal_flaws": ["[Sxx] string (与 flaw_items.text 一一对应，每条<=35字，最多3条)"],
+  "flaw_items": [
+    { "text": "[Sxx] string (<=35字)", "severity": "CRITICAL | ADVISORY" }
+  ],
   "missing_source_roles": ["string (仅证据/信源角色类别，最多3项)"],
   "publish_redline": "string (1句话二选一${profile.ui.redlineLabel}：补齐某类证据或措辞降级)"
 }`;
@@ -252,9 +259,37 @@ ${argumentsBlock}
     strictDomainTags.length > 0
       ? strictDomainTags
       : rawTags.filter((t): t is DefectTag => VALID_DEFECT_TAGS.has(t));
-  const fatal_flaws = (Array.isArray(raw.fatal_flaws) ? raw.fatal_flaws : [])
+  const rawFlawItems = Array.isArray(raw.flaw_items) ? raw.flaw_items : [];
+  const parsedFlawItems: RedTeamFlawItem[] = rawFlawItems
+    .map((item) => {
+      const text = String(item?.text ?? '').trim();
+      const sev: RedTeamFlawSeverity =
+        String(item?.severity ?? '').toUpperCase() === 'ADVISORY'
+          ? 'ADVISORY'
+          : 'CRITICAL';
+      return { text, severity: sev };
+    })
+    .filter((item) => Boolean(item.text));
+
+  const fallbackFlaws = (Array.isArray(raw.fatal_flaws) ? raw.fatal_flaws : [])
     .map((s) => String(s).trim())
     .filter(Boolean);
+
+  const flaw_items: RedTeamFlawItem[] =
+    parsedFlawItems.length > 0
+      ? parsedFlawItems
+      : fallbackFlaws.map((rawText) => {
+          const advisoryPrefix = /^\[(ADVISORY|可选建议|建议)\]\s*/i;
+          if (advisoryPrefix.test(rawText)) {
+            return {
+              text: rawText.replace(advisoryPrefix, '').trim(),
+              severity: 'ADVISORY' as const,
+            };
+          }
+          return { text: rawText, severity: 'CRITICAL' as const };
+        });
+
+  const fatal_flaws = flaw_items.map((item) => item.text);
   const missing_source_roles = (
     Array.isArray(raw.missing_source_roles) ? raw.missing_source_roles : []
   )
@@ -275,6 +310,7 @@ ${argumentsBlock}
     neutralized_proposition,
     defect_tags,
     fatal_flaws,
+    flaw_items,
     missing_source_roles,
     publish_redline,
     actual_lengths: inspected.actual_lengths,

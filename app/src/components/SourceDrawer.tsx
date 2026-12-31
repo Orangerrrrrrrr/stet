@@ -127,6 +127,8 @@ export function SourceDrawer({
     current: number;
     total: number;
     fileName: string;
+    page?: number;
+    totalPages?: number;
   } | null>(null);
   const [dragging, setDragging] = useState(false);
   const { rendered, exiting } = useAnimatedPresence(open, 230);
@@ -196,7 +198,17 @@ export function SourceDrawer({
         // Yield to the main thread between files so progress bar & UI remain responsive for 20-50 PDFs
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
         try {
-          const doc = await importDocumentFile(f);
+          const doc = await importDocumentFile(f, {
+            onProgress: (page, totalPages) => {
+              setImportProgress({
+                current: i + 1,
+                total: files.length,
+                fileName: f.name,
+                page,
+                totalPages,
+              });
+            },
+          });
           imported.push(doc);
         } catch (err) {
           errors.push(err instanceof Error ? err.message : `无法解析 ${f.name}`);
@@ -333,26 +345,41 @@ export function SourceDrawer({
         </div>
 
         {/* Batch Import Progress Strip */}
-        {importProgress && (
-          <div className="shrink-0 px-5 py-2.5 border-b border-hairline bg-white/40 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
-              <span className="truncate">
-                正在解析资料 {importProgress.current}/{importProgress.total}：{importProgress.fileName}
-              </span>
-              <span className="font-mono text-[11px] text-muted tabular-nums shrink-0">
-                {Math.round((importProgress.current / Math.max(importProgress.total, 1)) * 100)}%
-              </span>
+        {importProgress && (() => {
+          const fileFraction =
+            importProgress.totalPages && importProgress.page
+              ? importProgress.page / importProgress.totalPages
+              : 1;
+          const pct = Math.min(
+            100,
+            Math.round(
+              ((Math.max(importProgress.current - 1, 0) + fileFraction) /
+                Math.max(importProgress.total, 1)) *
+                100
+            )
+          );
+          return (
+            <div className="shrink-0 px-5 py-2.5 border-b border-hairline bg-white/40 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
+                <span className="truncate">
+                  正在解析资料 {importProgress.current}/{importProgress.total}：{importProgress.fileName}
+                  {importProgress.totalPages
+                    ? `（第 ${importProgress.page ?? 1}/${importProgress.totalPages} 页）`
+                    : ''}
+                </span>
+                <span className="font-mono text-[11px] text-muted tabular-nums shrink-0">
+                  {pct}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-ink/[0.08] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-navy transition-all duration-200"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-ink/[0.08] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-navy transition-all duration-200"
-                style={{
-                  width: `${Math.round((importProgress.current / Math.max(importProgress.total, 1)) * 100)}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Source Pills */}
         <div className="shrink-0 px-5 py-3 border-b border-hairline bg-white/30 flex items-center gap-1.5 overflow-x-auto editorial-scroll">

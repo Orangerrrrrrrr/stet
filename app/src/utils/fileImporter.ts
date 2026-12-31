@@ -44,13 +44,21 @@ function normalizeExtractedText(raw: string): string {
     .trim();
 }
 
-async function parsePdfFile(file: File): Promise<string> {
+export interface ImportDocumentOptions {
+  onProgress?: (page: number, totalPages: number) => void;
+}
+
+async function parsePdfFile(
+  file: File,
+  onProgress?: (page: number, totalPages: number) => void
+): Promise<string> {
   const buffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
   const pdf = await loadingTask.promise;
   const pages: string[] = [];
 
   for (let p = 1; p <= pdf.numPages; p++) {
+    onProgress?.(p, pdf.numPages);
     const page = await pdf.getPage(p);
     const textContent = await page.getTextContent();
     const lines: string[] = [];
@@ -70,6 +78,11 @@ async function parsePdfFile(file: File): Promise<string> {
     }
     if (currentLine.trim()) lines.push(currentLine.trim());
     pages.push(lines.join('\n'));
+
+    // Yield to the main thread every 2 pages so large PDFs never freeze the UI
+    if (p % 2 === 0 && p < pdf.numPages) {
+      await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
+    }
   }
 
   return normalizeExtractedText(pages.join('\n\n'));
@@ -89,7 +102,10 @@ async function parseTextFile(file: File): Promise<string> {
 /**
  * Auto-detect and parse PDF, DOCX, TXT, or Markdown files entirely client-side.
  */
-export async function importDocumentFile(file: File): Promise<ImportedDocument> {
+export async function importDocumentFile(
+  file: File,
+  options?: ImportDocumentOptions
+): Promise<ImportedDocument> {
   const format = detectFormat(file);
   if (!format) {
     throw new Error(`暂不支持的文件格式「${file.name}」，请导入 PDF、DOCX、TXT 或 MD 文档。`);
@@ -97,7 +113,7 @@ export async function importDocumentFile(file: File): Promise<ImportedDocument> 
 
   let content = '';
   if (format === 'pdf') {
-    content = await parsePdfFile(file);
+    content = await parsePdfFile(file, options?.onProgress);
   } else if (format === 'docx') {
     content = await parseDocxFile(file);
   } else {

@@ -21,6 +21,7 @@ import {
   EvidenceItem,
   FeedbackLabel,
   LeftAuditCard,
+  RedTeamFlawItem,
   RedTeamResult,
   TelemetryState,
 } from '../adapters/types';
@@ -295,6 +296,8 @@ export function RightAuditPane({
 
   const folderRef = useRef<HTMLButtonElement>(null);
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const verifiedSectionRef = useRef<HTMLDivElement>(null);
 
   const verifiedCards = useMemo(
     () =>
@@ -302,6 +305,11 @@ export function RightAuditPane({
         .filter((c) => c.status === 'VERIFIED')
         .sort((a, b) => a.sentence_index - b.sentence_index),
     [leftCards]
+  );
+
+  const numericReviewCount = useMemo(
+    () => verifiedCards.filter((c) => c.numeric_review_needed).length,
+    [verifiedCards]
   );
 
   const riskCards = useMemo(
@@ -596,75 +604,35 @@ export function RightAuditPane({
 
               {verifiedCards.length > 0 && (
                 <button
-                  onClick={() => setVerifiedExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11.5px] text-sage hover:underline shrink-0"
+                  onClick={() => {
+                    setVerifiedExpanded(true);
+                    window.requestAnimationFrame(() => {
+                      verifiedSectionRef.current?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'nearest',
+                      });
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1 text-[11.5px] hover:underline shrink-0 ${
+                    numericReviewCount > 0 ? 'text-amberink font-medium' : 'text-sage'
+                  }`}
                 >
-                  <span>通过项 ({verifiedCards.length})</span>
-                  {verifiedExpanded ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
+                  <span>
+                    通过项 ({verifiedCards.length}
+                    {numericReviewCount > 0 ? ` · ${numericReviewCount}待复核` : ''})
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
-
-            {verifiedExpanded && verifiedCards.length > 0 && (
-              <div className="mt-2 liquid-glass-card rounded-2xl p-3 space-y-2 animate-card-arrive">
-                {verifiedCards.map((vc) => (
-                  <div
-                    key={vc.claim_id}
-                    onClick={() =>
-                      onSelectLeftCard(vc, { openSourceDrawer: false })
-                    }
-                    className="p-2.5 rounded-xl bg-sage-soft/50 hover:bg-sage-soft cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sage">
-                        <Check className="w-3 h-3" strokeWidth={2} />
-                        核实无误
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {vc.evidence_list.length > 0 && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectLeftCard(vc, {
-                                openSourceDrawer: true,
-                                focusedEvidenceIdx: 0,
-                              });
-                            }}
-                            className="text-[11px] text-navy hover:underline"
-                          >
-                            核对原文
-                          </button>
-                        )}
-                        {evalMode && (
-                          <span className="font-mono text-[10px] text-muted">
-                            {vc.sentence_id} · {vc.latency_ms}ms
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <p className="text-[12.5px] text-ink-secondary line-clamp-2 leading-relaxed">
-                      {vc.sentence_text}
-                    </p>
-                    {evalMode && (
-                      <EvalFeedbackBar
-                        cardId={vc.claim_id}
-                        feedback={feedbackMap[vc.claim_id]}
-                        onSetFeedback={onSetFeedback}
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
 
         {/* Review Cards Stream (extra bottom padding leaves room for floating square folder) */}
-        <div className="flex-1 overflow-y-auto editorial-scroll pr-1 pb-20">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto editorial-scroll pr-1 pb-20"
+        >
           {telemetry.error_message && (
             <div className="mb-3.5 rounded-[20px] p-4 chip-cinnabar flex items-start gap-3">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-cinnabar" strokeWidth={1.8} />
@@ -1094,23 +1062,49 @@ export function RightAuditPane({
                       {rightCard.neutralized_proposition}
                     </p>
 
-                    <ul className="mt-3 space-y-1.5">
-                      {rightCard.fatal_flaws.map((flaw, i) => (
-                        <li
-                          key={i}
-                          className="flex items-start justify-between gap-2 text-[13px] leading-[1.65] text-ink-secondary"
-                        >
-                          <span className="flex items-start gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-navy/55 mt-2 shrink-0" />
-                            <span>{flaw}</span>
-                          </span>
-                          {evalMode && (
-                            <span className="font-mono text-[10px] text-muted tabular-nums shrink-0 pt-0.5">
-                              {rightCard.actual_lengths.fatal_flaws_each[i]}/35
+                    <ul className="mt-3 space-y-2">
+                      {(rightCard.flaw_items && rightCard.flaw_items.length > 0
+                        ? rightCard.flaw_items
+                        : rightCard.fatal_flaws.map(
+                            (text): RedTeamFlawItem => ({
+                              text,
+                              severity: 'CRITICAL',
+                            })
+                          )
+                      ).map((item, i) => {
+                        const isAdvisory = item.severity === 'ADVISORY';
+                        return (
+                          <li
+                            key={i}
+                            className={`flex items-start justify-between gap-2 text-[13px] leading-[1.65] ${
+                              isAdvisory ? 'text-muted' : 'text-ink-secondary'
+                            }`}
+                          >
+                            <span className="flex items-start gap-2 min-w-0">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full mt-2 shrink-0 ${
+                                  isAdvisory ? 'bg-ink/30' : 'bg-cinnabar/80'
+                                }`}
+                              />
+                              <span className="min-w-0">
+                                <span
+                                  className={`inline-block align-middle mr-1.5 text-[10px] font-medium px-1.5 py-[1px] rounded-full ${
+                                    isAdvisory ? 'chip-neutral text-muted' : 'chip-cinnabar'
+                                  }`}
+                                >
+                                  {isAdvisory ? '可选建议' : '硬伤红线'}
+                                </span>
+                                <span className="align-middle">{item.text}</span>
+                              </span>
                             </span>
-                          )}
-                        </li>
-                      ))}
+                            {evalMode && (
+                              <span className="font-mono text-[10px] text-muted tabular-nums shrink-0 pt-0.5">
+                                {rightCard.actual_lengths.fatal_flaws_each[i]}/35
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
 
                     {rightCard.missing_source_roles.length > 0 && (
@@ -1206,9 +1200,122 @@ export function RightAuditPane({
             })()}
 
           {telemetry.status === 'running' && hasAnyResult && (
-            <div className="liquid-glass-pill rounded-full px-4 py-2 inline-flex items-center gap-2 text-[12px] text-muted">
+            <div className="liquid-glass-pill rounded-full px-4 py-2 mb-3.5 inline-flex items-center gap-2 text-[12px] text-muted">
               <span className="w-2 h-2 rounded-full bg-navy animate-pulse-subtle" />
               <span>正在继续核查其余段落…</span>
+            </div>
+          )}
+
+          {/* ========== Verified Items Folded Accordion (Anchored at Bottom) ========== */}
+          {verifiedCards.length > 0 && (
+            <div ref={verifiedSectionRef} className="mt-2 pt-2 border-t border-hairline">
+              <button
+                type="button"
+                onClick={() => setVerifiedExpanded((v) => !v)}
+                className="w-full liquid-glass-pill rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2 text-[12.5px] hover:bg-white/75 transition-colors"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <CheckCircle2
+                    className={`w-4 h-4 shrink-0 ${
+                      numericReviewCount > 0 ? 'text-amberink' : 'text-sage'
+                    }`}
+                    strokeWidth={1.8}
+                  />
+                  <span className="font-medium text-ink-secondary">
+                    通过项 ({verifiedCards.length})
+                  </span>
+                  {numericReviewCount > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium chip-amber px-2 py-0.5 rounded-full shrink-0">
+                      <AlertTriangle className="w-3 h-3 text-amberink" strokeWidth={1.9} />
+                      {numericReviewCount} 处数字待复核
+                    </span>
+                  )}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11.5px] text-muted shrink-0">
+                  <span>{verifiedExpanded ? '收起' : '展开查看'}</span>
+                  {verifiedExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </span>
+              </button>
+
+              {verifiedExpanded && (
+                <div className="mt-2 liquid-glass-card rounded-2xl p-3 space-y-2 max-h-[42vh] overflow-y-auto editorial-scroll animate-card-arrive">
+                  {verifiedCards.map((vc) => {
+                    const needsNumReview = Boolean(vc.numeric_review_needed);
+                    return (
+                      <div
+                        key={vc.claim_id}
+                        onClick={() =>
+                          onSelectLeftCard(vc, { openSourceDrawer: false })
+                        }
+                        className={`p-2.5 rounded-xl cursor-pointer transition-colors ${
+                          needsNumReview
+                            ? 'bg-amberink-soft/75 border border-amberink/25 hover:bg-amberink-soft'
+                            : 'bg-sage-soft/50 hover:bg-sage-soft'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                                needsNumReview ? 'text-amberink' : 'text-sage'
+                              }`}
+                            >
+                              {needsNumReview ? (
+                                <AlertTriangle className="w-3 h-3" strokeWidth={2} />
+                              ) : (
+                                <Check className="w-3 h-3" strokeWidth={2} />
+                              )}
+                              {needsNumReview ? '通过 · 建议复核数字' : '核实无误'}
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {vc.evidence_list.length > 0 && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectLeftCard(vc, {
+                                    openSourceDrawer: true,
+                                    focusedEvidenceIdx: 0,
+                                  });
+                                }}
+                                className="text-[11px] text-navy hover:underline"
+                              >
+                                核对原文
+                              </button>
+                            )}
+                            {evalMode && (
+                              <span className="font-mono text-[10px] text-muted">
+                                {vc.sentence_id} · {vc.latency_ms}ms
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[12.5px] text-ink-secondary line-clamp-2 leading-relaxed">
+                          {vc.sentence_text}
+                        </p>
+                        {needsNumReview &&
+                          vc.numeric_review_notes &&
+                          vc.numeric_review_notes.length > 0 && (
+                            <p className="mt-1.5 text-[11.5px] text-amberink leading-relaxed">
+                              {vc.numeric_review_notes.join(' ')}
+                            </p>
+                          )}
+                        {evalMode && (
+                          <EvalFeedbackBar
+                            cardId={vc.claim_id}
+                            feedback={feedbackMap[vc.claim_id]}
+                            onSetFeedback={onSetFeedback}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

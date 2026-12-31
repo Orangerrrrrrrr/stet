@@ -16,6 +16,8 @@ export interface DomainProfile {
   rightRedTeamChecklist: string[];
   /** Right-rail negative constraints */
   rightNegativeConstraints: string[];
+  /** Right-rail severity grading policy distinguishing CRITICAL flaws vs ADVISORY suggestions */
+  rightSeverityGuidance: string;
   /** UI labels */
   ui: {
     redTeamTitle: string;
@@ -83,6 +85,8 @@ export const DOMAIN_PROFILES: Record<AuditDomain, DomainProfile> = {
     rightNegativeConstraints: [
       '严禁举例任何具体机构名称或英文缩写；missing_source_roles 只能写信源角色类别（如“独立第三方检测机构”“涉事企业公开回应”）。',
     ],
+    rightSeverityGuidance:
+      '事实/逻辑自相矛盾、以偏概全、无依据定性指控、单一宣传口径写成客观定论或缺失关键回应权，标为 CRITICAL（硬伤红线）；单店/个案人物特写视角、行业观察口吻、开篇叙事切口等深度报道体裁常规写法，一律归为 ADVISORY（可选建议），严禁标红为致命漏洞。',
     ui: {
       redTeamTitle: '红队逻辑压测',
       redlineLabel: '发刊红线',
@@ -118,6 +122,8 @@ export const DOMAIN_PROFILES: Record<AuditDomain, DomainProfile> = {
       '严禁套用新闻采访逻辑（严禁在 missing_source_roles 中写“涉事方回应”“一线受访者”等新闻角色）；只能写学术证据类别（如“纵向因果识别研究”“异质性样本复现文献”“对立学派综述”）。',
       '严禁编造具体期刊名、机构缩写或虚构作者年份。',
     ],
+    rightSeverityGuidance:
+      '相关性偷换为因果、样本与结论矛盾、以偏概全、选择性回避关键反例或核心概念口径漂移，标为 CRITICAL（硬伤红线）；讨论部分的政策建议、未来研究方向、理论延展猜想等学术写作常规内容，一律归为 ADVISORY（可选建议），严禁标红为致命漏洞。',
     ui: {
       redTeamTitle: '学术严谨性压测',
       redlineLabel: '投稿/答辩红线',
@@ -154,6 +160,8 @@ export const DOMAIN_PROFILES: Record<AuditDomain, DomainProfile> = {
       '上市公司公开财报默认已审计，严禁提出“缺乏独立财务审计/需第三方审计复核”等无效质疑。',
       '严禁举例具体券商/评级/机构名称缩写；missing_source_roles 只能写数据/视角角色类别（如“可比竞品同期分部数据”“下游渠道库存跟踪调研”“周期底部敏感性测算”）。',
     ],
+    rightSeverityGuidance:
+      '跨口径错位（YoY/QoQ/分部与整体混用）、数据与结论自相矛盾、以偏概全、将预测写成既定事实，标为 CRITICAL（硬伤红线）；卖方情景推演、估值敏感性讨论、周期位置判断等行研体裁常规写法，一律归为 ADVISORY（可选建议），严禁标红为致命漏洞。',
     ui: {
       redTeamTitle: '行研口径压测',
       redlineLabel: '合规/口径红线',

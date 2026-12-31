@@ -139,6 +139,8 @@ export interface LeftAuditCard {
   latency_ms: number;
   tokens?: TokenUsage;
   case_tag?: string;
+  numeric_review_needed?: boolean;
+  numeric_review_notes?: string[];
   is_error?: boolean;
   error_message?: string;
 }
@@ -163,12 +165,20 @@ export type DefectTag =
   | 'MISSING_COUNTER_EVIDENCE'
   | 'UNVERIFIED_PREMISE';
 
+export type RedTeamFlawSeverity = 'CRITICAL' | 'ADVISORY';
+
+export interface RedTeamFlawItem {
+  text: string;
+  severity: RedTeamFlawSeverity;
+}
+
 export interface RedTeamResult {
   card_id: string;
   target_sentence_ids: string[];
   neutralized_proposition: string;
   defect_tags: DefectTag[];
   fatal_flaws: string[];
+  flaw_items?: RedTeamFlawItem[];
   missing_source_roles: string[];
   publish_redline: string;
   actual_lengths: {
@@ -182,6 +192,8 @@ export interface RedTeamResult {
   latency_ms: number;
   tokens?: TokenUsage;
   case_tag?: string;
+  numeric_review_needed?: boolean;
+  numeric_review_notes?: string[];
   is_error?: boolean;
   error_message?: string;
 }
@@ -268,6 +280,13 @@ export interface TelemetryState {
   error_message?: string;
 }
 
+export interface EvalResolutionsSummary {
+  accepted_count: number;
+  stet_count: number;
+  pending_count: number;
+  acceptance_rate: number | null;
+}
+
 export interface EvalLogExport {
   schema_version: 'stet-eval-v0.5';
   exported_at: string;
@@ -279,6 +298,7 @@ export interface EvalLogExport {
   red_team_model: string;
   editorial_note_isolated: true;
   telemetry: TelemetryState;
+  resolutions: EvalResolutionsSummary;
   sources: Array<{ source_id: string; title: string; char_count: number }>;
   routing: Array<{
     sentence_id: string;

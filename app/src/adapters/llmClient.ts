@@ -632,6 +632,20 @@ export function buildRightRedTeamResponseSchema(
         type: 'ARRAY',
         items: { type: 'STRING' },
       },
+      flaw_items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            text: { type: 'STRING' },
+            severity: {
+              type: 'STRING',
+              enum: ['CRITICAL', 'ADVISORY'],
+            },
+          },
+          required: ['text', 'severity'],
+        },
+      },
       missing_source_roles: {
         type: 'ARRAY',
         items: { type: 'STRING' },

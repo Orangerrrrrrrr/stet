@@ -6,6 +6,7 @@ import {
 import {
   ApiConfig,
   AuditDomain,
+  AuditGranularity,
   LeftAuditCard,
   LeftAuditStatus,
   Sentence,
@@ -14,9 +15,15 @@ import {
 } from '../adapters/types';
 import { getDomainProfile } from './domainProfiles';
 import {
+  checkVerifiedCardNumerics,
   repairUnclosedPunctuation,
   validateEvidenceList,
 } from './guardrails';
+
+export const NUMERIC_VERIFICATION_RULES = `数字与算术硬性核验规则：
+- 逐位比对：核对原文与稿件中的数字时必须逐位比对（严防 16,718 vs 16,781、0.083 vs 0.038 这类邻位换位或小数位错移），任何一位不符即判 DETAIL_DRIFT。
+- 派生值心算验算：遇到稿件中的比值、占比、增幅、增速、倍数等派生数值，必须先从原文提取对应分子/分母或基期/现期并心算验算；差值明显偏离（如 2780/2043=1.36 写成 1.63，9.8/18.6=52.7% 写成 60.2%）直接判为 DETAIL_DRIFT（事实冲突），并在 error_reason 中写明验算过程。
+- 约数容差：若稿件明确使用「约 / 近 / 大约 / 超过 / 不足 / 逾」等约数措辞且四舍五入误差在合理范围内（如 38.2万 写为 约38万、52.7% 写为 约53%），不判为冲突，应判 VERIFIED。`;
 
 export const LEFT_AUDIT_SYSTEM_PROMPT = `你是一名克制、精准的深度报道事实核查编辑。严格以【原始资料列表】为唯一事实基准，核查【待审句子】是否存在事实失真、信源越界或过度推断。
 
@@ -26,6 +33,8 @@ export const LEFT_AUDIT_SYSTEM_PROMPT = `你是一名克制、精准的深度报
 3. 多信源冲突红线：若多份原始资料存在相互矛盾的表述（如官方声明 vs 员工举证），草稿仅采信单方写成客观定论，或把外媒匿名传闻升级为官方证实，必须判 ATTRIBUTION_ERROR，并在 evidence_list 中同时摘录冲突双方的原句。
 4. 证据红线：evidence_list 中每条对象的 verbatim_quote 必须 100% 逐字逐标点复制自对应 source_id 原始资料的连续原句，严禁插入“另据”等过渡词或改动引号；无依据时传空数组 []。
 5. 最小修改红线：suggested_fix 必须在待审句子的原有句式上做最小外科手术修改，严禁整段复读原始资料；若为 VERIFIED 则传 null。
+
+${NUMERIC_VERIFICATION_RULES}
 
 严格输出如下 JSON，不要输出任何 Markdown 之外的多余说明：
 {
@@ -68,6 +77,12 @@ export const LARGE_SOURCE_WARN_CHARS = 25000;
 export const PARAGRAPH_BATCH_THRESHOLD_SENTENCES = 35;
 export const MAX_BATCH_SENTENCES = 4;
 export const MAX_BATCH_CHARS = 550;
+
+export function resolveAuditGranularity(candidateCount: number): AuditGranularity {
+  return candidateCount > PARAGRAPH_BATCH_THRESHOLD_SENTENCES
+    ? 'PARAGRAPH_BATCH'
+    : 'SENTENCE';
+}
 
 export function groupSentencesIntoBatches(
   sentences: Sentence[],
@@ -129,6 +144,8 @@ ${negativeBlock}
 1. 严禁漏检任何一句，results 数组必须为批次中的每一个 sentence_id 输出且仅输出一条结果。
 2. evidence_list 中每条对象的 verbatim_quote 必须 100% 逐字逐标点复制自对应 source_id 原文片段的连续原句，严禁改动或跨段拼接；无依据时传 []。
 3. suggested_fix 必须在原句句式上做最小改动；若为 VERIFIED 则传 null。
+
+${NUMERIC_VERIFICATION_RULES}
 
 严格输出如下 JSON：
 {
@@ -238,6 +255,10 @@ ${sentenceListBlock}
       raw.status && VALID_STATUSES.has(raw.status) ? raw.status : 'UNSUPPORTED';
     const rawSuggestedFix = status === 'VERIFIED' ? null : raw.suggested_fix ?? null;
     const repairResult = repairUnclosedPunctuation(rawSuggestedFix);
+    const numericCheck =
+      status === 'VERIFIED'
+        ? checkVerifiedCardNumerics(sentence.text, validation.items)
+        : null;
 
     return {
       claim_id: claimId,
@@ -253,6 +274,8 @@ ${sentenceListBlock}
       auto_repaired: repairResult.autoRepaired,
       repaired_notes: repairResult.notes,
       retried_once: false,
+      numeric_review_needed: numericCheck?.needsReview || undefined,
+      numeric_review_notes: numericCheck?.needsReview ? numericCheck.notes : undefined,
       latency_ms: elapsed,
       tokens: perCardUsage,
     };
@@ -310,6 +333,8 @@ ${negativeBlock}
 证据与最小修改铁律：
 1. evidence_list 中每条对象的 verbatim_quote 必须 100% 逐字逐标点复制自对应 source_id 原始资料的连续原句，严禁插入过渡词或改动引号；无依据时传空数组 []。
 2. suggested_fix 必须在待审句子的原有句式上做最小外科手术修改，严禁整段复读原始资料；若为 VERIFIED 则传 null。
+
+${NUMERIC_VERIFICATION_RULES}
 
 严格输出如下 JSON，不要输出任何 Markdown 之外的多余说明：
 {
@@ -447,6 +472,10 @@ ${failedSummary}
   const rawSuggestedFix =
     status === 'VERIFIED' ? null : raw.suggested_fix ?? null;
   const repairResult = repairUnclosedPunctuation(rawSuggestedFix);
+  const numericCheck =
+    status === 'VERIFIED'
+      ? checkVerifiedCardNumerics(sentence.text, validation.items)
+      : null;
 
   return {
     claim_id: raw.claim_id || claimId,
@@ -462,6 +491,8 @@ ${failedSummary}
     auto_repaired: repairResult.autoRepaired,
     repaired_notes: repairResult.notes,
     retried_once: retriedOnce,
+    numeric_review_needed: numericCheck?.needsReview || undefined,
+    numeric_review_notes: numericCheck?.needsReview ? numericCheck.notes : undefined,
     latency_ms: Math.round(performance.now() - start),
     tokens: totalUsage,
   };

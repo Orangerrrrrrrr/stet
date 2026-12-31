@@ -38,6 +38,7 @@ import {
 } from './engine/sourceRetriever';
 import { runRedTeamAudit } from './engine/rightRedTeam';
 import { getDomainProfile } from './engine/domainProfiles';
+import { computeEvalResolutions } from './engine/guardrails';
 import { estimateCostUsd, resolveModelForTier } from './adapters/llmClient';
 import {
   AppPreferences,
@@ -1250,7 +1251,12 @@ export default function App() {
         `核心待证命题：${card.neutralized_proposition}`,
         '',
         '需要核实/追问的逻辑缺口：',
-        ...card.fatal_flaws.map((f, idx) => `${idx + 1}. ${f}`),
+        ...(card.flaw_items && card.flaw_items.length > 0
+          ? card.flaw_items.map(
+              (item, idx) =>
+                `${idx + 1}. [${item.severity === 'ADVISORY' ? '可选建议' : '硬伤红线'}] ${item.text}`
+            )
+          : card.fatal_flaws.map((f, idx) => `${idx + 1}. ${f}`)),
         '',
         '建议补充的证据/信源角色：',
         ...card.missing_source_roles.map((r) => `- ${r}`),
@@ -1287,6 +1293,10 @@ export default function App() {
     const routerModel = resolveModelForTier(config, 'router');
     const auditModel = resolveModelForTier(config, 'audit');
     const redTeamModel = resolveModelForTier(config, 'redTeam');
+    const resolutions = computeEvalResolutions(
+      activeDraft.leftCards,
+      activeDraft.resolutions
+    );
 
     const payload: EvalLogExport = {
       schema_version: 'stet-eval-v0.5',
@@ -1299,6 +1309,7 @@ export default function App() {
       red_team_model: redTeamModel,
       editorial_note_isolated: true,
       telemetry,
+      resolutions,
       sources: activeProject.sources.map((s) => ({
         source_id: s.source_id,
         title: s.title,
