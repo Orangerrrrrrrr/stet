@@ -1,11 +1,13 @@
 import { callLLMJson, ROUTER_RESPONSE_SCHEMA } from '../adapters/llmClient';
 import {
   ApiConfig,
+  AuditDomain,
   RouteLabel,
   RouterOutputItem,
   Sentence,
   TokenUsage,
 } from '../adapters/types';
+import { getDomainProfile } from './domainProfiles';
 
 export const ROUTER_SYSTEM_PROMPT = `你是深度报道审校流水线的前置句级路由器。将输入的编号句子逐一归类到唯一标签：
 - FACT_DATA：包含数字、比例、时间线、地点、机构/人物实体归属或客观事件事实，必须送左轨事实核查。
@@ -56,11 +58,15 @@ export interface RouteResult {
 export async function routeSentences(
   config: ApiConfig,
   sentences: Sentence[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  domain?: AuditDomain
 ): Promise<RouteResult> {
+  const profile = getDomainProfile(domain);
+  const systemPrompt = `${ROUTER_SYSTEM_PROMPT}\n\n当前领域语境：${profile.routerHint}`;
   const userPrompt = JSON.stringify(
     {
       task: '请为以下待审草稿句子逐句分配路由标签',
+      domain: profile.id,
       sentences: sentences.map((s) => ({ sentence_id: s.id, text: s.text })),
     },
     null,
@@ -70,7 +76,7 @@ export async function routeSentences(
   const response = await callLLMJson<{ routes?: RouterOutputItem[] } | RouterOutputItem[]>({
     config,
     tier: 'router',
-    systemPrompt: ROUTER_SYSTEM_PROMPT,
+    systemPrompt,
     userPrompt,
     temperature: 0.0,
     responseSchema: ROUTER_RESPONSE_SCHEMA,

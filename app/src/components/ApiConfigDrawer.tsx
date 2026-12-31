@@ -253,6 +253,29 @@ export function ApiConfigDrawer({
                     className="w-full font-mono text-[12px] px-3.5 py-2.5 rounded-xl bg-white/85 border border-hairline focus:border-ink/40 outline-none"
                   />
                 </div>
+                <div>
+                  <label className="block text-[11.5px] text-muted mb-1.5">
+                    右轨深度模型（可选，留空同审校模型）
+                  </label>
+                  <input
+                    type="text"
+                    value={config.openai.redTeamModel ?? ''}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        openai: {
+                          ...config.openai,
+                          redTeamModel: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="如 deepseek-reasoner（留空回退至 auditModel）"
+                    className="w-full font-mono text-[12px] px-3.5 py-2.5 rounded-xl bg-white/85 border border-hairline focus:border-ink/40 outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-muted">
+                    整篇仅调用 1 次，可按需填强推理模型如 deepseek-reasoner / gemini-2.5-pro
+                  </p>
+                </div>
               </div>
 
               {inDesktop ? (
@@ -377,6 +400,29 @@ export function ApiConfigDrawer({
                     }
                     className="w-full font-mono text-[12px] px-3.5 py-2.5 rounded-xl bg-white/85 border border-hairline focus:border-ink/40 outline-none"
                   />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-muted mb-1.5">
+                    右轨深度模型（可选，留空同审校模型）
+                  </label>
+                  <input
+                    type="text"
+                    value={config.gemini.redTeamModel ?? ''}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        gemini: {
+                          ...config.gemini,
+                          redTeamModel: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="如 gemini-2.5-pro（留空回退至 auditModel）"
+                    className="w-full font-mono text-[12px] px-3.5 py-2.5 rounded-xl bg-white/85 border border-hairline focus:border-ink/40 outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-muted">
+                    整篇仅调用 1 次，可按需填强推理模型如 deepseek-reasoner / gemini-2.5-pro
+                  </p>
                 </div>
               </div>
 

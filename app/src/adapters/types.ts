@@ -1,9 +1,11 @@
 export type ProviderMode = 'demo' | 'openai' | 'gemini';
+export type AuditDomain = 'journalism' | 'academic' | 'research';
 
 export interface ProviderPreset {
   baseUrl: string;
   routerModel: string;
   auditModel: string;
+  redTeamModel?: string;
 }
 
 export interface ApiConfig {
@@ -13,6 +15,7 @@ export interface ApiConfig {
     apiKey: string;
     routerModel: string;
     auditModel: string;
+    redTeamModel?: string;
     useProxy: boolean;
   };
   gemini: {
@@ -20,6 +23,7 @@ export interface ApiConfig {
     apiKey: string;
     routerModel: string;
     auditModel: string;
+    redTeamModel?: string;
     useProxy: boolean;
   };
 }
@@ -31,6 +35,7 @@ export const DEFAULT_API_CONFIG: ApiConfig = {
     apiKey: '',
     routerModel: 'deepseek-chat',
     auditModel: 'deepseek-chat',
+    redTeamModel: '',
     useProxy: false,
   },
   gemini: {
@@ -38,6 +43,7 @@ export const DEFAULT_API_CONFIG: ApiConfig = {
     apiKey: '',
     routerModel: 'gemini-2.5-flash',
     auditModel: 'gemini-2.5-flash',
+    redTeamModel: '',
     useProxy: false,
   },
 };
@@ -138,9 +144,22 @@ export interface LeftAuditCard {
 }
 
 export type DefectTag =
+  // Journalism
   | 'SINGLE_SOURCE_BIAS'
-  | 'LOGIC_LEAP'
+  | 'MISSING_RIGHT_OF_REPLY'
   | 'LOADED_FRAMING'
+  | 'LOGIC_LEAP'
+  // Academic
+  | 'CAUSAL_OVERCLAIM'
+  | 'SAMPLE_GENERALIZATION'
+  | 'CHERRY_PICKING'
+  | 'CONCEPT_DRIFT'
+  // Research
+  | 'METRIC_MISMATCH'
+  | 'EXTRAPOLATION_RISK'
+  | 'MISSING_BENCHMARK'
+  | 'SURVIVORSHIP_BIAS'
+  // Legacy v0.3 tags kept for backward compatibility
   | 'MISSING_COUNTER_EVIDENCE'
   | 'UNVERIFIED_PREMISE';
 
@@ -191,6 +210,7 @@ export interface DraftDocument {
   auditedDraftSnapshot: string;
   draftDirtySinceAudit: boolean;
   editorialNote: string;
+  auditDomain?: AuditDomain;
   demoCaseId?: string;
   sentences: Sentence[];
   leftCards: LeftAuditCard[];
@@ -244,12 +264,14 @@ export interface TelemetryState {
 }
 
 export interface EvalLogExport {
-  schema_version: 'stet-eval-v0.3';
+  schema_version: 'stet-eval-v0.4';
   exported_at: string;
   case_title: string;
+  audit_domain: AuditDomain;
   provider_mode: ProviderMode;
   router_model: string;
   audit_model: string;
+  red_team_model: string;
   editorial_note_isolated: true;
   telemetry: TelemetryState;
   sources: Array<{ source_id: string; title: string; char_count: number }>;

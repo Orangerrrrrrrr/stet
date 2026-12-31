@@ -2,7 +2,7 @@
   "name": "stet-news-audit",
   "productName": "Stet",
   "private": true,
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Stet — 深度报道双轨审校台",
   "type": "module",
   "main": "electron/main.cjs",

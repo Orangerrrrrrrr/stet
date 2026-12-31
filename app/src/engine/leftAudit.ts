@@ -1,12 +1,14 @@
 import { callLLMJson, LEFT_AUDIT_RESPONSE_SCHEMA } from '../adapters/llmClient';
 import {
   ApiConfig,
+  AuditDomain,
   LeftAuditCard,
   LeftAuditStatus,
   Sentence,
   SourceDoc,
   TokenUsage,
 } from '../adapters/types';
+import { getDomainProfile } from './domainProfiles';
 import {
   repairUnclosedPunctuation,
   validateEvidenceList,
@@ -82,17 +84,58 @@ export function getTotalSourceChars(sources: SourceDoc[]): number {
  * Audit a single sentence against all source documents (closed-book),
  * then enforce two-tier verbatim substring guardrails with 1 silent retry on failure.
  */
+export function buildLeftAuditSystemPrompt(domain?: AuditDomain): string {
+  const profile = getDomainProfile(domain);
+  const focusBlock = profile.leftAuditFocus
+    .map((item, idx) => `${idx + 1}. ${item}`)
+    .join('\n');
+  const negativeBlock = profile.leftNegativeConstraints
+    .map((item, idx) => `${idx + 1}. ${item}`)
+    .join('\n');
+
+  return `你是一名克制、精准的【${profile.label}】事实与证据核查编辑。严格以【原始资料列表】为唯一事实基准，核查【待审句子】是否存在事实失真、信源越界或过度推断。
+
+绝对闭卷原则：
+- 严禁使用背景常识脑补原始资料未提及的任何细节（赛事等级、技术机制、机构头衔、文献结论等）。
+
+本领域（${profile.label}）核心核查焦点：
+${focusBlock}
+
+本领域负向约束（防误报）：
+${negativeBlock}
+
+证据与最小修改铁律：
+1. evidence_list 中每条对象的 verbatim_quote 必须 100% 逐字逐标点复制自对应 source_id 原始资料的连续原句，严禁插入过渡词或改动引号；无依据时传空数组 []。
+2. suggested_fix 必须在待审句子的原有句式上做最小外科手术修改，严禁整段复读原始资料；若为 VERIFIED 则传 null。
+
+严格输出如下 JSON，不要输出任何 Markdown 之外的多余说明：
+{
+  "claim_id": "string",
+  "status": "VERIFIED | DETAIL_DRIFT | ATTRIBUTION_ERROR | OVERCLAIM | UNSUPPORTED",
+  "evidence_list": [
+    {
+      "source_id": "string",
+      "verbatim_quote": "string (100%逐字复制连续原句)"
+    }
+  ],
+  "error_reason": "string (不超过2句话，VERIFIED时为空字符串)",
+  "suggested_fix": "string | null (基于原句式的最小改动，VERIFIED时为null)"
+}`;
+}
+
 export async function auditSingleSentence(params: {
   config: ApiConfig;
   sentence: Sentence;
   sources: SourceDoc[];
   claimId: string;
+  domain?: AuditDomain;
   cachedSourcesPrefix?: string;
   signal?: AbortSignal;
 }): Promise<LeftAuditCard> {
-  const { config, sentence, sources, claimId, cachedSourcesPrefix, signal } = params;
+  const { config, sentence, sources, claimId, domain, cachedSourcesPrefix, signal } = params;
   const start = performance.now();
 
+  const systemPrompt = buildLeftAuditSystemPrompt(domain);
   const stablePrefix = cachedSourcesPrefix ?? buildStableSourcesPrefix(sources);
 
   const userPrompt = `${stablePrefix}
@@ -105,7 +148,7 @@ ${sentence.text}
   const firstRes = await callLLMJson<RawLeftAuditOutput>({
     config,
     tier: 'audit',
-    systemPrompt: LEFT_AUDIT_SYSTEM_PROMPT,
+    systemPrompt,
     userPrompt,
     temperature: 0.1,
     responseSchema: LEFT_AUDIT_RESPONSE_SCHEMA,
@@ -142,7 +185,7 @@ ${failedSummary}
       const retryRes = await callLLMJson<RawLeftAuditOutput>({
         config,
         tier: 'audit',
-        systemPrompt: LEFT_AUDIT_SYSTEM_PROMPT,
+        systemPrompt,
         userPrompt: retryPrompt,
         temperature: 0.0,
         responseSchema: LEFT_AUDIT_RESPONSE_SCHEMA,

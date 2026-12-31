@@ -327,7 +327,7 @@ export function AboutSettingsModal({
                     深度报道双轨审校台
                   </span>
                   <span className="font-mono text-[10.5px] px-2 py-0.5 rounded-full chip-neutral">
-                    v0.3.3
+                    v0.4.0
                   </span>
                 </div>
               </div>

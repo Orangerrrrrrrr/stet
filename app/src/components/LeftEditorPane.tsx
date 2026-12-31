@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AuditDomain,
   CardResolution,
   DraftDocument,
   LeftAuditCard,
@@ -21,6 +22,7 @@ import {
   Sentence,
   TelemetryState,
 } from '../adapters/types';
+import { AUDIT_DOMAIN_ORDER, DOMAIN_PROFILES } from '../engine/domainProfiles';
 import {
   ACCEPTED_FILE_EXTENSIONS,
   importDocumentFile,
@@ -55,6 +57,9 @@ interface LeftEditorPaneProps {
   draftDirtySinceAudit: boolean;
   editorialNote: string;
   onEditorialNoteChange: (value: string) => void;
+  auditDomain?: AuditDomain;
+  onAuditDomainChange?: (domain: AuditDomain) => void;
+  sourceCount?: number;
   totalSourceChars?: number;
   largeSourceThreshold?: number;
   evalMode: boolean;
@@ -131,6 +136,9 @@ export function LeftEditorPane({
   draftDirtySinceAudit,
   editorialNote,
   onEditorialNoteChange,
+  auditDomain = 'journalism',
+  onAuditDomainChange,
+  sourceCount = 0,
   totalSourceChars = 0,
   largeSourceThreshold = 25000,
   evalMode,
@@ -381,8 +389,32 @@ export function LeftEditorPane({
             </button>
           </div>
 
-          {/* Right: Edit Toggle + Primary Audit Action */}
+          {/* Right: Domain Switcher + Edit Toggle + Primary Audit Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <div
+              role="group"
+              aria-label="审校领域"
+              className="inline-flex p-0.5 rounded-full bg-white/50 border border-white/75"
+            >
+              {AUDIT_DOMAIN_ORDER.map((dom) => {
+                const active = auditDomain === dom;
+                return (
+                  <button
+                    key={dom}
+                    type="button"
+                    onClick={() => onAuditDomainChange?.(dom)}
+                    className={`px-2 py-1 text-[11px] rounded-full whitespace-nowrap transition-all ${
+                      active
+                        ? 'chip-navy font-medium shadow-xs'
+                        : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {DOMAIN_PROFILES[dom].shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
             {hasAudit && (
               <div className="inline-flex p-0.5 rounded-full bg-white/50 border border-white/75">
                 <button
@@ -433,6 +465,13 @@ export function LeftEditorPane({
             </span>
           </div>
         </div>
+
+        {/* Academic Mode Gentle Sectioning Hint */}
+        {auditDomain === 'academic' && (sourceCount >= 3 || totalSourceChars >= 6000) && (
+          <div className="shrink-0 px-5 py-1.5 text-[11.5px] text-muted border-b border-white/50 bg-white/25">
+            {DOMAIN_PROFILES.academic.ui.academicTip}
+          </div>
+        )}
 
         {/* Large Source Length Gentle Hint (non-blocking) */}
         {totalSourceChars > largeSourceThreshold && (

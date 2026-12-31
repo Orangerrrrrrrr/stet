@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDesktopBridge } from './adapters/desktopBridge';
 import {
   ApiConfig,
+  AuditDomain,
   AuditFeedback,
   CardResolution,
   DEFAULT_API_CONFIG,
@@ -33,7 +34,8 @@ import {
   LARGE_SOURCE_WARN_CHARS,
 } from './engine/leftAudit';
 import { runRedTeamAudit } from './engine/rightRedTeam';
-import { estimateCostUsd } from './adapters/llmClient';
+import { getDomainProfile } from './engine/domainProfiles';
+import { estimateCostUsd, resolveModelForTier } from './adapters/llmClient';
 import {
   AppPreferences,
   LINE_HEIGHT_MAP,
@@ -232,6 +234,8 @@ export default function App() {
       activeProject.drafts[0],
     [activeProject]
   );
+
+  const activeAuditDomain: AuditDomain = activeDraft.auditDomain ?? 'journalism';
 
   const totalSourceChars = useMemo(
     () => getTotalSourceChars(activeProject.sources),
@@ -661,6 +665,16 @@ export default function App() {
     [activeProject.id, activeDraft.id, updateDraftById]
   );
 
+  const handleAuditDomainChange = useCallback(
+    (domain: AuditDomain) => {
+      updateDraftById(activeProject.id, activeDraft.id, (d) => ({
+        ...d,
+        auditDomain: domain,
+      }));
+    },
+    [activeProject.id, activeDraft.id, updateDraftById]
+  );
+
   // ========== Run Audit Pipeline ==========
   const handleRunAudit = useCallback(async () => {
     const targetProjectId = activeProject.id;
@@ -711,6 +725,7 @@ export default function App() {
           sources: runSources,
           draft: runDraft,
           editorialNote: activeDraft.editorialNote,
+          domain: activeAuditDomain,
           demoCase: matchedDemo,
           signal: controller.signal,
         },
@@ -781,6 +796,7 @@ export default function App() {
           sentence: targetSentence,
           sources: activeProject.sources,
           claimId: card.claim_id,
+          domain: activeAuditDomain,
           cachedSourcesPrefix,
         });
         updateDraftById(targetProjectId, targetDraftId, (d) => ({
@@ -867,25 +883,31 @@ export default function App() {
           config,
           argumentSentences,
           sources: activeProject.sources,
+          domain: activeAuditDomain,
         });
         if (updated) {
+          const redTeamModel = resolveModelForTier(config, 'redTeam');
           updateDraftById(targetProjectId, targetDraftId, (d) => ({
             ...d,
             rightCard: updated,
           }));
           setTelemetry((prev) => {
-            const prompt_tokens =
-              prev.prompt_tokens + (updated.tokens?.prompt_tokens ?? 0);
-            const completion_tokens =
-              prev.completion_tokens + (updated.tokens?.completion_tokens ?? 0);
+            const addedPrompt = updated.tokens?.prompt_tokens ?? 0;
+            const addedCompletion = updated.tokens?.completion_tokens ?? 0;
+            const prompt_tokens = prev.prompt_tokens + addedPrompt;
+            const completion_tokens = prev.completion_tokens + addedCompletion;
+            const addedCost = estimateCostUsd(
+              config,
+              addedPrompt,
+              addedCompletion,
+              redTeamModel
+            );
             return {
               ...prev,
               prompt_tokens,
               completion_tokens,
-              estimated_cost_usd: estimateCostUsd(
-                config,
-                prompt_tokens,
-                completion_tokens
+              estimated_cost_usd: Number(
+                (prev.estimated_cost_usd + addedCost).toFixed(6)
               ),
             };
           });
@@ -1175,17 +1197,18 @@ export default function App() {
 
   const handleCopyRedTeamChecklist = useCallback(
     async (card: RedTeamResult) => {
+      const profile = getDomainProfile(activeAuditDomain);
       const lines = [
-        '【Stet 补充采访与补证清单】',
+        `【Stet ${profile.ui.redTeamTitle} · 补证清单】`,
         `核心待证命题：${card.neutralized_proposition}`,
         '',
         '需要核实/追问的逻辑缺口：',
         ...card.fatal_flaws.map((f, idx) => `${idx + 1}. ${f}`),
         '',
-        '建议补充采访的信源角色：',
+        '建议补充的证据/信源角色：',
         ...card.missing_source_roles.map((r) => `- ${r}`),
         '',
-        `发刊红线：${card.publish_redline}`,
+        `${profile.ui.redlineLabel}：${card.publish_redline}`,
       ].join('\n');
 
       try {
@@ -1195,7 +1218,7 @@ export default function App() {
         showToast('复制失败');
       }
     },
-    [showToast]
+    [activeAuditDomain, showToast]
   );
 
   const handleSetFeedback = useCallback(
@@ -1214,26 +1237,19 @@ export default function App() {
   );
 
   const handleExportEvalLog = useCallback(async () => {
-    const routerModel =
-      config.mode === 'demo'
-        ? 'demo-router-replay'
-        : config.mode === 'openai'
-          ? config.openai.routerModel
-          : config.gemini.routerModel;
-    const auditModel =
-      config.mode === 'demo'
-        ? 'demo-audit-replay'
-        : config.mode === 'openai'
-          ? config.openai.auditModel
-          : config.gemini.auditModel;
+    const routerModel = resolveModelForTier(config, 'router');
+    const auditModel = resolveModelForTier(config, 'audit');
+    const redTeamModel = resolveModelForTier(config, 'redTeam');
 
     const payload: EvalLogExport = {
-      schema_version: 'stet-eval-v0.3',
+      schema_version: 'stet-eval-v0.4',
       exported_at: new Date().toISOString(),
       case_title: activeDraft.title || '自定义待审稿件',
+      audit_domain: activeAuditDomain,
       provider_mode: config.mode,
       router_model: routerModel,
       audit_model: auditModel,
+      red_team_model: redTeamModel,
       editorial_note_isolated: true,
       telemetry,
       sources: activeProject.sources.map((s) => ({
@@ -1263,7 +1279,7 @@ export default function App() {
     };
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const defaultName = `stet-eval-v0.3-${stamp}.json`;
+    const defaultName = `stet-eval-v0.4-${stamp}.json`;
     const content = JSON.stringify(payload, null, 2);
 
     const desktop = getDesktopBridge();
@@ -1340,6 +1356,9 @@ export default function App() {
             draftDirtySinceAudit={activeDraft.draftDirtySinceAudit}
             editorialNote={activeDraft.editorialNote}
             onEditorialNoteChange={handleEditorialNoteChange}
+            auditDomain={activeAuditDomain}
+            onAuditDomainChange={handleAuditDomainChange}
+            sourceCount={activeProject.sources.length}
             totalSourceChars={totalSourceChars}
             largeSourceThreshold={LARGE_SOURCE_WARN_CHARS}
             evalMode={evalMode}
@@ -1364,6 +1383,7 @@ export default function App() {
             feedbackMap={activeDraftFeedbackMap}
             telemetry={telemetry}
             evalMode={evalMode}
+            auditDomain={activeAuditDomain}
             retryingCardIds={retryingCardIds}
             onSelectLeftCard={handleSelectLeftCard}
             onSelectRedTeam={handleSelectRedTeam}

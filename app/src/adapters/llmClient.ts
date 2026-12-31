@@ -1,15 +1,38 @@
 import { getDesktopBridge } from './desktopBridge';
-import { ApiConfig, TokenUsage } from './types';
+import { ApiConfig, DefectTag, TokenUsage } from './types';
 
 export interface LLMJsonRequest {
   config: ApiConfig;
-  tier: 'router' | 'audit';
+  tier: 'router' | 'audit' | 'redTeam';
   systemPrompt: string;
   userPrompt: string;
   temperature: number;
   responseSchema?: Record<string, unknown>;
   signal?: AbortSignal;
   timeoutMs?: number;
+}
+
+export function resolveModelForTier(
+  config: ApiConfig,
+  tier: 'router' | 'audit' | 'redTeam'
+): string {
+  if (config.mode === 'openai') {
+    const cfg = config.openai;
+    if (tier === 'router') return cfg.routerModel.trim();
+    if (tier === 'redTeam') return (cfg.redTeamModel?.trim() || cfg.auditModel).trim();
+    return cfg.auditModel.trim();
+  }
+  if (config.mode === 'gemini') {
+    const cfg = config.gemini;
+    if (tier === 'router') return cfg.routerModel.trim();
+    if (tier === 'redTeam') return (cfg.redTeamModel?.trim() || cfg.auditModel).trim();
+    return cfg.auditModel.trim();
+  }
+  return tier === 'router'
+    ? 'demo-router-replay'
+    : tier === 'redTeam'
+      ? 'demo-redteam-replay'
+      : 'demo-audit-replay';
 }
 
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -331,7 +354,7 @@ export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonRespon
     if (!cfg.apiKey.trim()) {
       throw new Error('请先在右上角 API 配置抽屉填写 OpenAI 兼容协议 API Key。');
     }
-    const model = (tier === 'router' ? cfg.routerModel : cfg.auditModel).trim();
+    const model = resolveModelForTier(config, tier);
     const baseUrl = normalizeBaseUrl(cfg.baseUrl);
     const targetUrl = `${baseUrl}/chat/completions`;
     const headers: Record<string, string> = {
@@ -390,7 +413,7 @@ export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonRespon
     if (!cfg.apiKey.trim()) {
       throw new Error('请先在右上角 API 配置抽屉填写 Google Gemini API Key。');
     }
-    const model = (tier === 'router' ? cfg.routerModel : cfg.auditModel).trim();
+    const model = resolveModelForTier(config, tier);
     const baseUrl = normalizeBaseUrl(cfg.baseUrl);
     const targetUrl = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
     const headers: Record<string, string> = {
@@ -461,13 +484,15 @@ export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonRespon
 export function estimateCostUsd(
   config: ApiConfig,
   promptTokens: number,
-  completionTokens: number
+  completionTokens: number,
+  modelOverride?: string
 ): number {
   if (config.mode === 'demo') {
     return 0;
   }
   const model = (
-    config.mode === 'openai' ? config.openai.auditModel : config.gemini.auditModel
+    modelOverride ||
+    (config.mode === 'openai' ? config.openai.auditModel : config.gemini.auditModel)
   ).toLowerCase();
 
   let inRate = 0.27 / 1_000_000;
@@ -543,38 +568,44 @@ export const LEFT_AUDIT_RESPONSE_SCHEMA: Record<string, unknown> = {
   required: ['claim_id', 'status', 'evidence_list', 'error_reason', 'suggested_fix'],
 };
 
-export const RIGHT_RED_TEAM_RESPONSE_SCHEMA: Record<string, unknown> = {
-  type: 'OBJECT',
-  properties: {
-    neutralized_proposition: { type: 'STRING' },
-    defect_tags: {
-      type: 'ARRAY',
-      items: {
-        type: 'STRING',
-        enum: [
-          'SINGLE_SOURCE_BIAS',
-          'LOGIC_LEAP',
-          'LOADED_FRAMING',
-          'MISSING_COUNTER_EVIDENCE',
-          'UNVERIFIED_PREMISE',
-        ],
+export function buildRightRedTeamResponseSchema(
+  defectTags: readonly DefectTag[]
+): Record<string, unknown> {
+  return {
+    type: 'OBJECT',
+    properties: {
+      neutralized_proposition: { type: 'STRING' },
+      defect_tags: {
+        type: 'ARRAY',
+        items: {
+          type: 'STRING',
+          enum: [...defectTags],
+        },
       },
+      fatal_flaws: {
+        type: 'ARRAY',
+        items: { type: 'STRING' },
+      },
+      missing_source_roles: {
+        type: 'ARRAY',
+        items: { type: 'STRING' },
+      },
+      publish_redline: { type: 'STRING' },
     },
-    fatal_flaws: {
-      type: 'ARRAY',
-      items: { type: 'STRING' },
-    },
-    missing_source_roles: {
-      type: 'ARRAY',
-      items: { type: 'STRING' },
-    },
-    publish_redline: { type: 'STRING' },
-  },
-  required: [
-    'neutralized_proposition',
-    'defect_tags',
-    'fatal_flaws',
-    'missing_source_roles',
-    'publish_redline',
-  ],
-};
+    required: [
+      'neutralized_proposition',
+      'defect_tags',
+      'fatal_flaws',
+      'missing_source_roles',
+      'publish_redline',
+    ],
+  };
+}
+
+export const RIGHT_RED_TEAM_RESPONSE_SCHEMA: Record<string, unknown> =
+  buildRightRedTeamResponseSchema([
+    'SINGLE_SOURCE_BIAS',
+    'MISSING_RIGHT_OF_REPLY',
+    'LOADED_FRAMING',
+    'LOGIC_LEAP',
+  ]);

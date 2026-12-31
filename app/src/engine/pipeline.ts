@@ -1,6 +1,7 @@
 import { estimateCostUsd } from '../adapters/llmClient';
 import {
   ApiConfig,
+  AuditDomain,
   DemoCase,
   LeftAuditCard,
   QuoteMatchResult,
@@ -37,6 +38,7 @@ export interface PipelineInput {
   sources: SourceDoc[];
   draft: string;
   editorialNote?: string;
+  domain?: AuditDomain;
   demoCase?: DemoCase | null;
   signal?: AbortSignal;
 }
@@ -134,7 +136,7 @@ export async function runAuditPipeline(
   input: PipelineInput,
   callbacks: PipelineCallbacks
 ): Promise<void> {
-  const { config, sources, draft, editorialNote, demoCase, signal } = input;
+  const { config, sources, draft, editorialNote, domain, demoCase, signal } = input;
   const startedAt = performance.now();
   const telemetry = createInitialTelemetry(startedAt);
   const emitTelemetry = () => {
@@ -320,7 +322,7 @@ export async function runAuditPipeline(
   telemetry.stage = 'Stage 1 · 轻量路由模型分诊中…';
   emitTelemetry();
 
-  const routeResult = await routeSentences(config, sentences, signal);
+  const routeResult = await routeSentences(config, sentences, signal, domain);
   sentences = routeResult.sentences;
   telemetry.skipped_sentences = routeResult.skippedCount;
   telemetry.skip_ratio_pct = routeResult.skipRatioPct;
@@ -375,6 +377,7 @@ export async function runAuditPipeline(
         sentence,
         sources,
         claimId,
+        domain,
         cachedSourcesPrefix,
         signal,
       });
@@ -423,6 +426,7 @@ export async function runAuditPipeline(
         config,
         argumentSentences,
         sources,
+        domain,
         signal,
       });
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');

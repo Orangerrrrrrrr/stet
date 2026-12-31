@@ -14,16 +14,17 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  AuditDomain,
   AuditFeedback,
   CardResolution,
   CardResolutionAction,
-  DefectTag,
   EvidenceItem,
   FeedbackLabel,
   LeftAuditCard,
   RedTeamResult,
   TelemetryState,
 } from '../adapters/types';
+import { DEFECT_TAG_LABELS, getDomainProfile } from '../engine/domainProfiles';
 import { ResolvedEntry, ResolvedFolderDock } from './ResolvedFolderDock';
 
 interface RightAuditPaneProps {
@@ -35,6 +36,7 @@ interface RightAuditPaneProps {
   feedbackMap: Record<string, AuditFeedback>;
   telemetry: TelemetryState;
   evalMode: boolean;
+  auditDomain?: AuditDomain;
   retryingCardIds?: Record<string, boolean>;
   onSelectLeftCard: (
     card: LeftAuditCard,
@@ -94,14 +96,6 @@ const STATUS_META: Record<
     pillClass: 'chip-amber',
     accentDot: 'bg-amberink',
   },
-};
-
-const DEFECT_TAG_LABELS: Record<DefectTag, string> = {
-  SINGLE_SOURCE_BIAS: '单一信源偏倚',
-  LOGIC_LEAP: '因果跨度过大',
-  LOADED_FRAMING: '立场先行',
-  MISSING_COUNTER_EVIDENCE: '缺少反证视角',
-  UNVERIFIED_PREMISE: '前提未证实',
 };
 
 const FEEDBACK_OPTIONS: Array<{ id: FeedbackLabel; label: string }> = [
@@ -271,6 +265,7 @@ export function RightAuditPane({
   feedbackMap,
   telemetry,
   evalMode,
+  auditDomain = 'journalism',
   retryingCardIds = {},
   onSelectLeftCard,
   onSelectRedTeam,
@@ -344,6 +339,8 @@ export function RightAuditPane({
     rightCard && !rightCard.is_error && !resolutions[rightCard.card_id]
   );
 
+  const domainProfile = useMemo(() => getDomainProfile(auditDomain), [auditDomain]);
+
   const resolvedEntries = useMemo<ResolvedEntry[]>(() => {
     const list: ResolvedEntry[] = [];
     for (const c of riskCards) {
@@ -366,7 +363,7 @@ export function RightAuditPane({
       list.push({
         cardId: rightCard.card_id,
         kind: 'right',
-        title: '总编红队提醒',
+        title: domainProfile.ui.redTeamTitle,
         summary: rightCard.publish_redline,
         resolution: resolutions[rightCard.card_id],
         rightCard,
@@ -375,7 +372,7 @@ export function RightAuditPane({
     return list.sort((a, b) =>
       b.resolution.resolved_at.localeCompare(a.resolution.resolved_at)
     );
-  }, [riskCards, rightCard, resolutions]);
+  }, [riskCards, rightCard, resolutions, domainProfile]);
 
   useEffect(() => {
     if (resolvedEntries.length === 0) {
@@ -1045,7 +1042,9 @@ export function RightAuditPane({
                               rightCard.is_error ? 'bg-amberink' : 'bg-navy'
                             }`}
                           />
-                          {rightCard.is_error ? '红队审校失败' : '总编红队提醒'}
+                          {rightCard.is_error
+                            ? '红队审校失败'
+                            : domainProfile.ui.redTeamTitle}
                         </span>
                         {!rightCard.is_error &&
                           rightCard.defect_tags.slice(0, 3).map((tag) => (
@@ -1132,7 +1131,7 @@ export function RightAuditPane({
 
                     <div className="mt-3 rounded-2xl bg-navy-soft/60 px-3.5 py-2.5 text-[13px] leading-[1.65] text-ink">
                       <span className="font-semibold text-navy mr-1.5">
-                        发刊红线：
+                        {domainProfile.ui.redlineLabel}：
                       </span>
                       <span>{rightCard.publish_redline}</span>
                     </div>

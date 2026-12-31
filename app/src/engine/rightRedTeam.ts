@@ -1,11 +1,13 @@
-import { callLLMJson, RIGHT_RED_TEAM_RESPONSE_SCHEMA } from '../adapters/llmClient';
+import { buildRightRedTeamResponseSchema, callLLMJson } from '../adapters/llmClient';
 import {
   ApiConfig,
+  AuditDomain,
   DefectTag,
   RedTeamResult,
   Sentence,
   SourceDoc,
 } from '../adapters/types';
+import { DEFECT_TAG_LABELS, getDomainProfile } from './domainProfiles';
 import { inspectRedTeamConstraints } from './guardrails';
 
 export const RIGHT_RED_TEAM_SYSTEM_PROMPT = `你是一名冷峻、客观的资深深度报道审稿总编。对记者稿件中的核心论点进行匿名逻辑与视角压力测试，输出将直接渲染为前端窄幅结构化卡片。
@@ -33,13 +35,44 @@ interface RawRedTeamOutput {
   publish_redline?: string;
 }
 
-const VALID_DEFECT_TAGS = new Set<DefectTag>([
-  'SINGLE_SOURCE_BIAS',
-  'LOGIC_LEAP',
-  'LOADED_FRAMING',
-  'MISSING_COUNTER_EVIDENCE',
-  'UNVERIFIED_PREMISE',
-]);
+const VALID_DEFECT_TAGS = new Set<DefectTag>(
+  Object.keys(DEFECT_TAG_LABELS) as DefectTag[]
+);
+
+export function buildRightRedTeamSystemPrompt(domain?: AuditDomain): string {
+  const profile = getDomainProfile(domain);
+  const tagEnumStr = profile.defectTags.map((t) => `"${t}"`).join(' | ');
+  const checklistBlock = profile.rightRedTeamChecklist
+    .map((item, idx) => `${idx + 1}. ${item}`)
+    .join('\n');
+  const negativeBlock = profile.rightNegativeConstraints
+    .map((item, idx) => `${idx + 1}. ${item}`)
+    .join('\n');
+
+  return `你是一名冷峻、客观的【${profile.label}】资深审稿总编。对稿件中的核心论点进行匿名逻辑与视角压力测试，输出将直接渲染为前端窄幅结构化卡片。
+
+本领域（${profile.label}）压测检查清单：
+${checklistBlock}
+
+本领域负向约束（必须严格遵守）：
+${negativeBlock}
+
+硬性输出约束：
+1. 禁止寒暄、禁止表扬、禁止末尾追问，严格只返回 JSON。
+2. 先剥离修辞还原为冷冰冰的 neutralized_proposition，再直击最致命漏洞。
+3. **句号锚定强制要求**：每条 fatal_flaws 必须以对应待审句子的编号 \`[Sxx]\` 开头（例如 \`[S06] ...\`），直指具体句子漏洞，严禁泛泛空话。
+4. 每条 fatal_flaws（含句号锚点前缀）控制在 35 字以内，最多 3 条；publish_redline 控制在 60 字以内（对应「${profile.ui.redlineLabel}」）。
+5. defect_tags 只能从本领域专属枚举中选取：${tagEnumStr}。
+
+严格输出如下 JSON：
+{
+  "neutralized_proposition": "string (1句话剥离修辞的核心主张)",
+  "defect_tags": [${tagEnumStr}],
+  "fatal_flaws": ["[Sxx] string (每条<=35字，最多3条，必须以[Sxx]开头锚定具体句子)"],
+  "missing_source_roles": ["string (仅证据/信源角色类别，最多3项)"],
+  "publish_redline": "string (1句话二选一${profile.ui.redlineLabel}：补齐某类证据或措辞降级)"
+}`;
+}
 
 export const RED_TEAM_SOURCE_BUDGET_CHARS = 12000;
 
@@ -108,10 +141,16 @@ export async function runRedTeamAudit(params: {
   config: ApiConfig;
   argumentSentences: Sentence[];
   sources: SourceDoc[];
+  domain?: AuditDomain;
   signal?: AbortSignal;
 }): Promise<RedTeamResult | null> {
-  const { config, argumentSentences, sources, signal } = params;
+  const { config, argumentSentences, sources, domain, signal } = params;
   if (argumentSentences.length === 0) return null;
+
+  const profile = getDomainProfile(domain);
+  const domainTagSet = new Set<DefectTag>(profile.defectTags);
+  const systemPrompt = buildRightRedTeamSystemPrompt(domain);
+  const responseSchema = buildRightRedTeamResponseSchema(profile.defectTags);
 
   const start = performance.now();
   const { block: sourceOverview, truncatedAny } = formatSourcesForRedTeam(sources);
@@ -124,29 +163,32 @@ export async function runRedTeamAudit(params: {
     ? `\n（注：因原始资料总长超过 ${RED_TEAM_SOURCE_BUDGET_CHARS} 字预算，部分信源已按篇幅均分截断；对标注“已截断”的信源，请谨慎断言“缺失反证”。）`
     : '';
 
-  const userPrompt = `【现有信源原文（用于判断是否存在单一信源偏倚与缺失反证）】${truncationNotice}
+  const userPrompt = `【现有信源原文（用于判断本领域证据完整度与反证）】${truncationNotice}
 ${sourceOverview}
 
-【待压测的核心论点集合】
+【待压测的核心论点集合（请在每条 fatal_flaws 开头用 [Sxx] 锚定具体句号）】
 ${argumentsBlock}
 
-请进行冷峻匿名红队压力测试，仅输出合法 JSON。`;
+请进行冷峻匿名【${profile.ui.redTeamTitle}】，仅输出合法 JSON。`;
 
   const response = await callLLMJson<RawRedTeamOutput>({
     config,
-    tier: 'audit',
-    systemPrompt: RIGHT_RED_TEAM_SYSTEM_PROMPT,
+    tier: 'redTeam',
+    systemPrompt,
     userPrompt,
     temperature: 0.2,
-    responseSchema: RIGHT_RED_TEAM_RESPONSE_SCHEMA,
+    responseSchema,
     signal,
   });
 
   const raw = response.data ?? {};
   const neutralized_proposition = (raw.neutralized_proposition ?? '').trim();
-  const defect_tags = (Array.isArray(raw.defect_tags) ? raw.defect_tags : []).filter(
-    (t): t is DefectTag => VALID_DEFECT_TAGS.has(t)
-  );
+  const rawTags = Array.isArray(raw.defect_tags) ? raw.defect_tags : [];
+  const strictDomainTags = rawTags.filter((t): t is DefectTag => domainTagSet.has(t));
+  const defect_tags =
+    strictDomainTags.length > 0
+      ? strictDomainTags
+      : rawTags.filter((t): t is DefectTag => VALID_DEFECT_TAGS.has(t));
   const fatal_flaws = (Array.isArray(raw.fatal_flaws) ? raw.fatal_flaws : [])
     .map((s) => String(s).trim())
     .filter(Boolean);
