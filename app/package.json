@@ -13,7 +13,9 @@
     "preview": "vite preview",
     "electron:start": "electron .",
     "electron:dev": "concurrently -k \"vite --host 127.0.0.1 --port 5173\" \"wait-on http://127.0.0.1:5173 && electron .\"",
-    "electron:build": "npm run build && electron-builder --win"
+    "electron:dir": "npm run build && electron-builder --win --dir -c.electronDist=node_modules/electron/dist -c.npmRebuild=false",
+    "electron:start:dist": "powershell -NoProfile -Command \"Start-Process 'release\\win-unpacked\\Stet.exe'\"",
+    "electron:build": "npm run build && electron-builder --win -c.electronDist=node_modules/electron/dist -c.npmRebuild=false"
   },
   "build": {
     "appId": "com.stet.workbench",
