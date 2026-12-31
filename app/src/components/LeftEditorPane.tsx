@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -166,6 +166,45 @@ export function LeftEditorPane({
     }
   }, [focusDraftNonce, draftViewMode]);
 
+  const isRunning = telemetry.status === 'running';
+  const hasAudit = sentences.length > 0;
+  const isEditing = draftViewMode === 'edit' || !hasAudit;
+
+  const syncTextareaHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const container = scrollRef.current;
+    const savedScroll = container?.scrollTop;
+    el.style.flex = '0 0 auto';
+    el.style.height = '0px';
+    const nextHeight = el.scrollHeight;
+    el.style.height = `${nextHeight}px`;
+    el.style.flex = '1 0 auto';
+    if (container && savedScroll !== undefined) {
+      container.scrollTop = savedScroll;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isEditing) return;
+    syncTextareaHeight();
+  }, [draft, isEditing, syncTextareaHeight]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    const onResize = () => syncTextareaHeight();
+    window.addEventListener('resize', onResize);
+    const mo = new MutationObserver(() => syncTextareaHeight());
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style'],
+    });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      mo.disconnect();
+    };
+  }, [isEditing, syncTextareaHeight]);
+
   const sentenceCardMap = useMemo(() => {
     const map = new Map<string, LeftAuditCard>();
     leftCards.forEach((c) => {
@@ -210,9 +249,6 @@ export function LeftEditorPane({
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
-
-  const isRunning = telemetry.status === 'running';
-  const hasAudit = sentences.length > 0;
 
   const renderSentenceSpan = (s: Sentence) => {
     const card = sentenceCardMap.get(s.id);
@@ -501,11 +537,11 @@ export function LeftEditorPane({
         {/* Generous Manuscript Canvas */}
         <div
           ref={scrollRef}
-          className="flex-1 overflow-y-auto editorial-scroll px-6 sm:px-10 py-7 sm:py-9"
+          className="flex-1 overflow-y-auto editorial-scroll px-6 sm:px-10 py-7 sm:py-9 flex flex-col"
         >
-          <div className="max-w-[66ch] mx-auto">
-            <div className="mb-6 flex items-baseline justify-between gap-4">
-              {draftViewMode === 'edit' || !hasAudit ? (
+          <div className="w-full max-w-[66ch] mx-auto flex-1 flex flex-col">
+            <div className="shrink-0 mb-6 flex items-baseline justify-between gap-4">
+              {isEditing ? (
                 <input
                   type="text"
                   value={docTitle}
@@ -523,13 +559,13 @@ export function LeftEditorPane({
               </span>
             </div>
 
-            {draftViewMode === 'edit' || !hasAudit ? (
+            {isEditing ? (
               <textarea
                 ref={textareaRef}
                 value={draft}
                 onChange={(e) => onDraftChange(e.target.value)}
                 placeholder="在此撰写、粘贴或拖入 PDF / DOCX / TXT / MD 报道草稿…"
-                className="manuscript-prose w-full min-h-[420px] text-ink bg-transparent outline-none resize-none placeholder:text-muted/65"
+                className="manuscript-prose w-full flex-[1_0_auto] overflow-hidden text-ink bg-transparent outline-none resize-none placeholder:text-muted/65"
               />
             ) : (
               <article className="manuscript-prose space-y-5 text-ink">
