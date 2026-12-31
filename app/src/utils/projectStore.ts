@@ -151,10 +151,11 @@ export function loadPersistedWorkspace(): PersistedWorkspaceState {
   };
 }
 
-export function savePersistedWorkspace(state: PersistedWorkspaceState): void {
+export function savePersistedWorkspace(state: PersistedWorkspaceState): boolean {
   try {
     localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(state));
+    return true;
   } catch {
-    // ignore storage quota errors
+    return false;
   }
 }

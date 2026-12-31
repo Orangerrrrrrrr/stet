@@ -9,6 +9,7 @@ import {
 } from '../adapters/types';
 import { DEFECT_TAG_LABELS, getDomainProfile } from './domainProfiles';
 import { inspectRedTeamConstraints } from './guardrails';
+import { retrieveRelevantSourcesBlock, SourceIndex } from './sourceRetriever';
 
 export const RIGHT_RED_TEAM_SYSTEM_PROMPT = `你是一名冷峻、客观的资深深度报道审稿总编。对记者稿件中的核心论点进行匿名逻辑与视角压力测试，输出将直接渲染为前端窄幅结构化卡片。
 
@@ -75,6 +76,47 @@ ${negativeBlock}
 }
 
 export const RED_TEAM_SOURCE_BUDGET_CHARS = 12000;
+export const RED_TEAM_MAX_ARG_SENTENCES = 40;
+export const RED_TEAM_MAX_ARG_CHARS = 6000;
+
+/**
+ * Evenly sample representative argument sentences across start / middle / end
+ * when a long paper exceeds 40 ARGUMENT sentences or 6,000 chars.
+ */
+function sampleRepresentativeArguments(
+  argumentSentences: Sentence[],
+  maxSentences = RED_TEAM_MAX_ARG_SENTENCES,
+  maxChars = RED_TEAM_MAX_ARG_CHARS
+): { sampled: Sentence[]; wasSampled: boolean } {
+  const totalChars = argumentSentences.reduce((sum, s) => sum + s.text.length, 0);
+  if (argumentSentences.length <= maxSentences && totalChars <= maxChars) {
+    return { sampled: argumentSentences, wasSampled: false };
+  }
+
+  const targetCount = Math.min(argumentSentences.length, maxSentences);
+  const picked = new Set<number>();
+  if (targetCount === 1) {
+    picked.add(0);
+  } else {
+    for (let i = 0; i < targetCount; i++) {
+      const idx = Math.round((i * (argumentSentences.length - 1)) / (targetCount - 1));
+      picked.add(idx);
+    }
+  }
+
+  const candidates = Array.from(picked)
+    .sort((a, b) => a - b)
+    .map((idx) => argumentSentences[idx]);
+
+  const sampled: Sentence[] = [];
+  let chars = 0;
+  for (const s of candidates) {
+    if (sampled.length > 0 && chars + s.text.length > maxChars) break;
+    sampled.push(s);
+    chars += s.text.length;
+  }
+  return { sampled, wasSampled: true };
+}
 
 function formatSourcesForRedTeam(sources: SourceDoc[]): {
   block: string;
@@ -142,9 +184,10 @@ export async function runRedTeamAudit(params: {
   argumentSentences: Sentence[];
   sources: SourceDoc[];
   domain?: AuditDomain;
+  sourceIndex?: SourceIndex;
   signal?: AbortSignal;
 }): Promise<RedTeamResult | null> {
-  const { config, argumentSentences, sources, domain, signal } = params;
+  const { config, argumentSentences, sources, domain, sourceIndex, signal } = params;
   if (argumentSentences.length === 0) return null;
 
   const profile = getDomainProfile(domain);
@@ -153,20 +196,40 @@ export async function runRedTeamAudit(params: {
   const responseSchema = buildRightRedTeamResponseSchema(profile.defectTags);
 
   const start = performance.now();
-  const { block: sourceOverview, truncatedAny } = formatSourcesForRedTeam(sources);
+  const { sampled: selectedArguments, wasSampled } =
+    sampleRepresentativeArguments(argumentSentences);
 
-  const argumentsBlock = argumentSentences
+  const argumentsBlock = selectedArguments
     .map((s) => `[${s.id}] ${s.text}`)
     .join('\n');
 
-  const truncationNotice = truncatedAny
-    ? `\n（注：因原始资料总长超过 ${RED_TEAM_SOURCE_BUDGET_CHARS} 字预算，部分信源已按篇幅均分截断；对标注“已截断”的信源，请谨慎断言“缺失反证”。）`
+  let sourceSection = '';
+  let truncationNotice = '';
+
+  if (sourceIndex && sourceIndex.retrieval_mode === 'ADAPTIVE_RAG') {
+    const retrieved = retrieveRelevantSourcesBlock(argumentsBlock, sourceIndex, {
+      topK: 18,
+      maxTotalChars: RED_TEAM_SOURCE_BUDGET_CHARS,
+      maxPerCitedSource: 3,
+    });
+    sourceSection = retrieved.block;
+    truncationNotice = `\n（注：当前为大文献库自适应检索模式，已基于抽样论点召回最相关的 ${RED_TEAM_SOURCE_BUDGET_CHARS} 字内原文片段；未召回部分请勿武断判定“全文无反证”。）`;
+  } else {
+    const { block: sourceOverview, truncatedAny } = formatSourcesForRedTeam(sources);
+    sourceSection = sourceOverview;
+    if (truncatedAny) {
+      truncationNotice = `\n（注：因原始资料总长超过 ${RED_TEAM_SOURCE_BUDGET_CHARS} 字预算，部分信源已按篇幅均分截断；对标注“已截断”的信源，请谨慎断言“缺失反证”。）`;
+    }
+  }
+
+  const samplingNotice = wasSampled
+    ? `\n（注：全文论点句共 ${argumentSentences.length} 句，已按首/中/尾均匀抽样 ${selectedArguments.length} 句代表性论点。）`
     : '';
 
   const userPrompt = `【现有信源原文（用于判断本领域证据完整度与反证）】${truncationNotice}
-${sourceOverview}
+${sourceSection}
 
-【待压测的核心论点集合（请在每条 fatal_flaws 开头用 [Sxx] 锚定具体句号）】
+【待压测的核心论点集合（请在每条 fatal_flaws 开头用 [Sxx] 锚定具体句号）】${samplingNotice}
 ${argumentsBlock}
 
 请进行冷峻匿名【${profile.ui.redTeamTitle}】，仅输出合法 JSON。`;

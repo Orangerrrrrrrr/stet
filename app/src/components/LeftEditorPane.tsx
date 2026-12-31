@@ -23,6 +23,8 @@ import {
   TelemetryState,
 } from '../adapters/types';
 import { AUDIT_DOMAIN_ORDER, DOMAIN_PROFILES } from '../engine/domainProfiles';
+import { RETRIEVAL_MODE_THRESHOLD_CHARS } from '../engine/sourceRetriever';
+import { SlidingPillTabs } from './SlidingPillTabs';
 import {
   ACCEPTED_FILE_EXTENSIONS,
   importDocumentFile,
@@ -59,9 +61,7 @@ interface LeftEditorPaneProps {
   onEditorialNoteChange: (value: string) => void;
   auditDomain?: AuditDomain;
   onAuditDomainChange?: (domain: AuditDomain) => void;
-  sourceCount?: number;
   totalSourceChars?: number;
-  largeSourceThreshold?: number;
   evalMode: boolean;
   sentences: Sentence[];
   leftCards: LeftAuditCard[];
@@ -138,9 +138,7 @@ export function LeftEditorPane({
   onEditorialNoteChange,
   auditDomain = 'journalism',
   onAuditDomainChange,
-  sourceCount = 0,
   totalSourceChars = 0,
-  largeSourceThreshold = 25000,
   evalMode,
   sentences,
   leftCards,
@@ -425,56 +423,40 @@ export function LeftEditorPane({
             </button>
           </div>
 
-          {/* Right: Domain Switcher + Edit Toggle + Primary Audit Action */}
+          {/* Right: Sliding Domain Switcher + Sliding Edit Toggle + Primary Audit Action */}
           <div className="flex items-center gap-2 shrink-0">
-            <div
-              role="group"
-              aria-label="审校领域"
-              className="inline-flex p-0.5 rounded-full bg-white/50 border border-white/75"
-            >
-              {AUDIT_DOMAIN_ORDER.map((dom) => {
-                const active = auditDomain === dom;
-                return (
-                  <button
-                    key={dom}
-                    type="button"
-                    onClick={() => onAuditDomainChange?.(dom)}
-                    className={`px-2 py-1 text-[11px] rounded-full whitespace-nowrap transition-all ${
-                      active
-                        ? 'chip-navy font-medium shadow-xs'
-                        : 'text-muted hover:text-ink'
-                    }`}
-                  >
-                    {DOMAIN_PROFILES[dom].shortLabel}
-                  </button>
-                );
-              })}
-            </div>
+            <SlidingPillTabs
+              ariaLabel="审校领域"
+              tone="navy"
+              value={auditDomain}
+              onChange={(dom) => onAuditDomainChange?.(dom)}
+              buttonClassName="px-2 py-1 text-[11px]"
+              options={AUDIT_DOMAIN_ORDER.map((dom) => ({
+                id: dom,
+                label: DOMAIN_PROFILES[dom].shortLabel,
+              }))}
+            />
 
             {hasAudit && (
-              <div className="inline-flex p-0.5 rounded-full bg-white/50 border border-white/75">
-                <button
-                  onClick={() => onDraftViewModeChange('review')}
-                  className={`px-2.5 py-1 text-[11.5px] rounded-full transition-all ${
-                    draftViewMode === 'review'
-                      ? 'bg-white text-ink font-medium shadow-xs'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  审阅
-                </button>
-                <button
-                  onClick={() => onDraftViewModeChange('edit')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] rounded-full transition-all ${
-                    draftViewMode === 'edit'
-                      ? 'bg-white text-ink font-medium shadow-xs'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  <PenLine className="w-3 h-3" strokeWidth={1.7} />
-                  <span>编辑</span>
-                </button>
-              </div>
+              <SlidingPillTabs
+                ariaLabel="稿件视图模式"
+                tone="surface"
+                value={draftViewMode}
+                onChange={(mode) => onDraftViewModeChange(mode)}
+                buttonClassName="px-2.5 py-1 text-[11.5px]"
+                options={[
+                  { id: 'review', label: '审阅' },
+                  {
+                    id: 'edit',
+                    label: (
+                      <>
+                        <PenLine className="w-3 h-3" strokeWidth={1.7} />
+                        <span>编辑</span>
+                      </>
+                    ),
+                  },
+                ]}
+              />
             )}
 
             {/* 3D Flip Audit Trigger Button (Start / Re-audit <-> Stop) */}
@@ -502,18 +484,14 @@ export function LeftEditorPane({
           </div>
         </div>
 
-        {/* Academic Mode Gentle Sectioning Hint */}
-        {auditDomain === 'academic' && (sourceCount >= 3 || totalSourceChars >= 6000) && (
-          <div className="shrink-0 px-5 py-1.5 text-[11.5px] text-muted border-b border-white/50 bg-white/25">
-            {DOMAIN_PROFILES.academic.ui.academicTip}
-          </div>
-        )}
-
-        {/* Large Source Length Gentle Hint (non-blocking) */}
-        {totalSourceChars > largeSourceThreshold && (
-          <div className="shrink-0 px-5 py-2 chip-amber border-x-0 border-t-0 flex items-center justify-between gap-2 text-[12px]">
+        {/* Adaptive Large-Corpus Retrieval Status Pill (calm, non-blocking) */}
+        {totalSourceChars > RETRIEVAL_MODE_THRESHOLD_CHARS && (
+          <div className="shrink-0 px-5 py-1.5 border-b border-white/50 bg-white/25 flex items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
             <span>
-              当前项目原始资料共 <strong className="font-mono font-medium">{totalSourceChars.toLocaleString()}</strong> 字（超过 {largeSourceThreshold.toLocaleString()} 字），全量闭卷核查将增加 Token 消耗，建议按需精简无关资料。
+              大文献库检索模式已就绪（引文直连 + 分块精准召回）
+              {(draft.length > 3000 || sentences.length > 35) && (
+                <span className="text-muted"> · 长稿将自动启用自然段批审提速</span>
+              )}
             </span>
           </div>
         )}

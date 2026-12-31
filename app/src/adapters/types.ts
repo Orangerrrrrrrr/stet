@@ -242,6 +242,9 @@ export interface RouterOutputItem {
   reason?: string;
 }
 
+export type RetrievalMode = 'FULL_CLOSED_BOOK' | 'ADAPTIVE_RAG';
+export type AuditGranularity = 'SENTENCE' | 'PARAGRAPH_BATCH';
+
 export interface TelemetryState {
   status: 'idle' | 'running' | 'done' | 'error';
   stage: string;
@@ -260,11 +263,13 @@ export interface TelemetryState {
   prompt_tokens: number;
   completion_tokens: number;
   estimated_cost_usd: number;
+  retrieval_mode?: RetrievalMode;
+  audit_granularity?: AuditGranularity;
   error_message?: string;
 }
 
 export interface EvalLogExport {
-  schema_version: 'stet-eval-v0.4';
+  schema_version: 'stet-eval-v0.5';
   exported_at: string;
   case_title: string;
   audit_domain: AuditDomain;

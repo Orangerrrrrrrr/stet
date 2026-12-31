@@ -123,6 +123,11 @@ export function SourceDrawer({
 }: SourceDrawerProps) {
   const [editing, setEditing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    current: number;
+    total: number;
+    fileName: string;
+  } | null>(null);
   const [dragging, setDragging] = useState(false);
   const { rendered, exiting } = useAnimatedPresence(open, 230);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -178,13 +183,18 @@ export function SourceDrawer({
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
     setImporting(true);
+    setImportProgress({ current: 0, total: files.length, fileName: files[0].name });
     try {
-      const files = Array.from(fileList);
       const imported: ImportedDocument[] = [];
       const errors: string[] = [];
 
-      for (const f of files) {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        setImportProgress({ current: i + 1, total: files.length, fileName: f.name });
+        // Yield to the main thread between files so progress bar & UI remain responsive for 20-50 PDFs
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
         try {
           const doc = await importDocumentFile(f);
           imported.push(doc);
@@ -199,14 +209,17 @@ export function SourceDrawer({
         onNotify(
           imported.length === 1
             ? `已导入资料「${imported[0].title}」(${imported[0].format.toUpperCase()})`
-            : `已批量导入 ${imported.length} 份原始资料`
+            : errors.length > 0
+              ? `已导入 ${imported.length} 份资料，${errors.length} 份跳过`
+              : `已批量导入 ${imported.length} 份原始资料`
         );
       }
-      if (errors.length > 0) {
+      if (errors.length > 0 && imported.length === 0) {
         onNotify(errors[0]);
       }
     } finally {
       setImporting(false);
+      setImportProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
@@ -287,7 +300,13 @@ export function SourceDrawer({
               ) : (
                 <FileUp className="w-3.5 h-3.5" strokeWidth={1.8} />
               )}
-              <span>{importing ? '解析中…' : '导入文档'}</span>
+              <span>
+                {importProgress
+                  ? `解析 ${importProgress.current}/${importProgress.total}`
+                  : importing
+                    ? '解析中…'
+                    : '导入文档'}
+              </span>
             </button>
 
             <button
@@ -312,6 +331,28 @@ export function SourceDrawer({
             </button>
           </div>
         </div>
+
+        {/* Batch Import Progress Strip */}
+        {importProgress && (
+          <div className="shrink-0 px-5 py-2.5 border-b border-hairline bg-white/40 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11.5px] text-ink-secondary">
+              <span className="truncate">
+                正在解析资料 {importProgress.current}/{importProgress.total}：{importProgress.fileName}
+              </span>
+              <span className="font-mono text-[11px] text-muted tabular-nums shrink-0">
+                {Math.round((importProgress.current / Math.max(importProgress.total, 1)) * 100)}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-ink/[0.08] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-navy transition-all duration-200"
+                style={{
+                  width: `${Math.round((importProgress.current / Math.max(importProgress.total, 1)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Source Pills */}
         <div className="shrink-0 px-5 py-3 border-b border-hairline bg-white/30 flex items-center gap-1.5 overflow-x-auto editorial-scroll">

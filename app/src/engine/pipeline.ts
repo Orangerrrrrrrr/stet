@@ -17,13 +17,17 @@ import {
   validateEvidenceList,
 } from './guardrails';
 import {
+  auditSentenceBatch,
   auditSingleSentence,
   buildStableSourcesPrefix,
+  groupSentencesIntoBatches,
+  PARAGRAPH_BATCH_THRESHOLD_SENTENCES,
 } from './leftAudit';
 import { buildIsolatedPayload } from './preprocessor';
 import { buildTamperedQuoteCard, matchDirectQuotes } from './quoteMatcher';
 import { runRedTeamAudit } from './rightRedTeam';
 import { routeSentences } from './router';
+import { buildSourceIndex, retrieveRelevantSourcesBlock } from './sourceRetriever';
 
 export interface PipelineCallbacks {
   onTelemetry: (telemetry: TelemetryState) => void;
@@ -161,6 +165,9 @@ export async function runAuditPipeline(
     char_start: s.char_start,
     char_end: s.char_end,
   }));
+  const sourceIndex = buildSourceIndex(sources, draft);
+  telemetry.retrieval_mode = sourceIndex.retrieval_mode;
+  telemetry.audit_granularity = 'SENTENCE';
   telemetry.total_sentences = sentences.length;
   callbacks.onSentencesReady(sentences);
   emitTelemetry();
@@ -353,10 +360,25 @@ export async function runAuditPipeline(
   }
   const argumentSentences = sentences.filter((s) => s.route === 'ARGUMENT');
 
-  // Build deterministic sources prefix ONCE for byte-stable Prompt Prefix Caching across all sentences.
-  const cachedSourcesPrefix = buildStableSourcesPrefix(sources);
+  // Determine adaptive audit granularity (sentence-level vs paragraph-batch for long papers)
+  const auditGranularity =
+    leftCandidates.length > PARAGRAPH_BATCH_THRESHOLD_SENTENCES
+      ? 'PARAGRAPH_BATCH'
+      : 'SENTENCE';
+  telemetry.audit_granularity = auditGranularity;
 
-  telemetry.stage = `Stage 2 · 双轨并发审校中（左轨 ${leftCandidates.length} 句 / 右轨 ${argumentSentences.length} 句）`;
+  // Build deterministic sources prefix ONCE for FULL_CLOSED_BOOK Prefix Caching.
+  const cachedSourcesPrefix =
+    sourceIndex.retrieval_mode === 'FULL_CLOSED_BOOK'
+      ? buildStableSourcesPrefix(sources)
+      : '';
+
+  const modeLabel =
+    sourceIndex.retrieval_mode === 'ADAPTIVE_RAG' ? '自适应检索' : '全量闭卷';
+  const granLabel =
+    auditGranularity === 'PARAGRAPH_BATCH' ? '自然段批审' : '逐句核查';
+
+  telemetry.stage = `Stage 2 · 双轨并发审校中（${modeLabel} · ${granLabel} · 左轨 ${leftCandidates.length} 句 / 右轨 ${argumentSentences.length} 句）`;
   emitTelemetry();
 
   let failedLeftCount = 0;
@@ -367,53 +389,134 @@ export async function runAuditPipeline(
     (err instanceof DOMException && err.name === 'AbortError') ||
     (err instanceof Error && err.name === 'AbortError');
 
-  const leftPromise = runWithConcurrency(leftCandidates, 3, async (sentence, idx) => {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const claimId = `C${String(idx + 1).padStart(2, '0')}`;
-    const cardStart = performance.now();
-    try {
-      const card = await auditSingleSentence({
-        config,
-        sentence,
-        sources,
-        claimId,
-        domain,
-        cachedSourcesPrefix,
-        signal,
-      });
+  const emitErrorCard = (
+    sentence: Sentence,
+    claimId: string,
+    message: string,
+    latencyMs: number
+  ) => {
+    failedLeftCount++;
+    const errorCard: LeftAuditCard = {
+      claim_id: claimId,
+      sentence_id: sentence.id,
+      sentence_index: sentence.index,
+      sentence_text: sentence.text,
+      origin: 'LEFT_AUDIT',
+      status: 'AUDIT_ERROR',
+      evidence_list: [],
+      error_reason: message,
+      suggested_fix: null,
+      quote_guardrail_status: 'PASSED',
+      auto_repaired: false,
+      retried_once: false,
+      latency_ms: latencyMs,
+      tokens: { prompt_tokens: 0, completion_tokens: 0 },
+      is_error: true,
+      error_message: message,
+    };
+    recordFirstCard();
+    callbacks.onLeftCard(errorCard);
+    emitTelemetry();
+  };
+
+  let leftPromise: Promise<void>;
+
+  if (auditGranularity === 'PARAGRAPH_BATCH') {
+    const claimIdBySentence = new Map<string, string>();
+    leftCandidates.forEach((s, idx) => {
+      claimIdBySentence.set(s.id, `C${String(idx + 1).padStart(2, '0')}`);
+    });
+    const batches = groupSentencesIntoBatches(leftCandidates, draft);
+
+    leftPromise = runWithConcurrency(batches, 3, async (batch) => {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      addTokens(telemetry, config, card.tokens);
-      updateGuardrailStats(telemetry, card);
-      recordFirstCard();
-      callbacks.onLeftCard(card);
-      emitTelemetry();
-    } catch (err) {
-      if (isAbort(err)) throw err;
-      failedLeftCount++;
-      const message = err instanceof Error ? err.message : String(err);
-      const errorCard: LeftAuditCard = {
-        claim_id: claimId,
-        sentence_id: sentence.id,
-        sentence_index: sentence.index,
-        sentence_text: sentence.text,
-        origin: 'LEFT_AUDIT',
-        status: 'AUDIT_ERROR',
-        evidence_list: [],
-        error_reason: message,
-        suggested_fix: null,
-        quote_guardrail_status: 'PASSED',
-        auto_repaired: false,
-        retried_once: false,
-        latency_ms: Math.round(performance.now() - cardStart),
-        tokens: { prompt_tokens: 0, completion_tokens: 0 },
-        is_error: true,
-        error_message: message,
-      };
-      recordFirstCard();
-      callbacks.onLeftCard(errorCard);
-      emitTelemetry();
-    }
-  });
+      const batchStart = performance.now();
+      const batchClaimIds = batch.map(
+        (s) => claimIdBySentence.get(s.id) ?? `C${String(s.index).padStart(2, '0')}`
+      );
+      try {
+        const sourcesBlock =
+          sourceIndex.retrieval_mode === 'ADAPTIVE_RAG'
+            ? retrieveRelevantSourcesBlock(
+                batch.map((s) => s.text).join('\n'),
+                sourceIndex,
+                { topK: 10, maxTotalChars: 5500, maxPerCitedSource: 3 }
+              ).block
+            : cachedSourcesPrefix;
+
+        const batchRes = await auditSentenceBatch({
+          config,
+          sentences: batch,
+          claimIds: batchClaimIds,
+          sources,
+          sourcesBlock,
+          domain,
+          signal,
+        });
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        addTokens(telemetry, config, batchRes.usage);
+        for (const card of batchRes.cards) {
+          if (card.is_error || card.status === 'AUDIT_ERROR') {
+            failedLeftCount++;
+          } else {
+            updateGuardrailStats(telemetry, card);
+          }
+          recordFirstCard();
+          callbacks.onLeftCard(card);
+        }
+        emitTelemetry();
+      } catch (err) {
+        if (isAbort(err)) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        const latencyMs = Math.round(performance.now() - batchStart);
+        batch.forEach((s, bIdx) => {
+          emitErrorCard(s, batchClaimIds[bIdx], message, latencyMs);
+        });
+      }
+    });
+  } else {
+    leftPromise = runWithConcurrency(leftCandidates, 3, async (sentence, idx) => {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const claimId = `C${String(idx + 1).padStart(2, '0')}`;
+      const cardStart = performance.now();
+      try {
+        const sourcesBlockOverride =
+          sourceIndex.retrieval_mode === 'ADAPTIVE_RAG'
+            ? retrieveRelevantSourcesBlock(sentence.text, sourceIndex, {
+                topK: 8,
+                maxTotalChars: 4800,
+                maxPerCitedSource: 3,
+              }).block
+            : undefined;
+
+        const card = await auditSingleSentence({
+          config,
+          sentence,
+          sources,
+          claimId,
+          domain,
+          cachedSourcesPrefix,
+          sourcesBlockOverride,
+          signal,
+        });
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        addTokens(telemetry, config, card.tokens);
+        updateGuardrailStats(telemetry, card);
+        recordFirstCard();
+        callbacks.onLeftCard(card);
+        emitTelemetry();
+      } catch (err) {
+        if (isAbort(err)) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        emitErrorCard(
+          sentence,
+          claimId,
+          message,
+          Math.round(performance.now() - cardStart)
+        );
+      }
+    });
+  }
 
   const rightPromise = (async () => {
     if (argumentSentences.length === 0) {
@@ -427,6 +530,7 @@ export async function runAuditPipeline(
         argumentSentences,
         sources,
         domain,
+        sourceIndex,
         signal,
       });
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');

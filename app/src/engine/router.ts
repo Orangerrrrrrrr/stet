@@ -55,6 +55,9 @@ export interface RouteResult {
   latency_ms: number;
 }
 
+export const ROUTER_CHUNK_THRESHOLD = 60;
+export const ROUTER_CHUNK_SIZE = 50;
+
 export async function routeSentences(
   config: ApiConfig,
   sentences: Sentence[],
@@ -63,36 +66,61 @@ export async function routeSentences(
 ): Promise<RouteResult> {
   const profile = getDomainProfile(domain);
   const systemPrompt = `${ROUTER_SYSTEM_PROMPT}\n\n当前领域语境：${profile.routerHint}`;
-  const userPrompt = JSON.stringify(
-    {
-      task: '请为以下待审草稿句子逐句分配路由标签',
-      domain: profile.id,
-      sentences: sentences.map((s) => ({ sentence_id: s.id, text: s.text })),
-    },
-    null,
-    2
-  );
 
-  const response = await callLLMJson<{ routes?: RouterOutputItem[] } | RouterOutputItem[]>({
-    config,
-    tier: 'router',
-    systemPrompt,
-    userPrompt,
-    temperature: 0.0,
-    responseSchema: ROUTER_RESPONSE_SCHEMA,
-    signal,
-  });
-
-  const rawList: RouterOutputItem[] = Array.isArray(response.data)
-    ? response.data
-    : Array.isArray(response.data?.routes)
-      ? response.data.routes
-      : [];
+  const batches: Sentence[][] = [];
+  if (sentences.length > ROUTER_CHUNK_THRESHOLD) {
+    for (let i = 0; i < sentences.length; i += ROUTER_CHUNK_SIZE) {
+      batches.push(sentences.slice(i, i + ROUTER_CHUNK_SIZE));
+    }
+  } else {
+    batches.push(sentences);
+  }
 
   const routeMap = new Map<string, RouterOutputItem>();
-  for (const item of rawList) {
-    if (item && item.sentence_id && VALID_LABELS.has(item.label)) {
-      routeMap.set(item.sentence_id, item);
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+  let totalLatencyMs = 0;
+
+  for (const batch of batches) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const userPrompt = JSON.stringify(
+      {
+        task: '请为以下待审草稿句子逐句分配路由标签',
+        domain: profile.id,
+        sentences: batch.map((s) => ({ sentence_id: s.id, text: s.text })),
+      },
+      null,
+      2
+    );
+
+    const response = await callLLMJson<
+      { routes?: RouterOutputItem[] } | RouterOutputItem[]
+    >({
+      config,
+      tier: 'router',
+      systemPrompt,
+      userPrompt,
+      temperature: 0.0,
+      responseSchema: ROUTER_RESPONSE_SCHEMA,
+      signal,
+    });
+
+    totalPromptTokens += response.usage.prompt_tokens;
+    totalCompletionTokens += response.usage.completion_tokens;
+    totalLatencyMs += response.latency_ms;
+
+    const rawList: RouterOutputItem[] = Array.isArray(response.data)
+      ? response.data
+      : Array.isArray(response.data?.routes)
+        ? response.data.routes
+        : [];
+
+    for (const item of rawList) {
+      if (item && item.sentence_id && VALID_LABELS.has(item.label)) {
+        routeMap.set(item.sentence_id, item);
+      }
     }
   }
 
@@ -120,7 +148,10 @@ export async function routeSentences(
     sentences: routed,
     skippedCount,
     skipRatioPct,
-    usage: response.usage,
-    latency_ms: response.latency_ms,
+    usage: {
+      prompt_tokens: totalPromptTokens,
+      completion_tokens: totalCompletionTokens,
+    },
+    latency_ms: totalLatencyMs,
   };
 }

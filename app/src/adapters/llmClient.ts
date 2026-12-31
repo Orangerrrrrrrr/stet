@@ -568,6 +568,52 @@ export const LEFT_AUDIT_RESPONSE_SCHEMA: Record<string, unknown> = {
   required: ['claim_id', 'status', 'evidence_list', 'error_reason', 'suggested_fix'],
 };
 
+export const LEFT_AUDIT_BATCH_RESPONSE_SCHEMA: Record<string, unknown> = {
+  type: 'OBJECT',
+  properties: {
+    results: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          sentence_id: { type: 'STRING' },
+          status: {
+            type: 'STRING',
+            enum: [
+              'VERIFIED',
+              'DETAIL_DRIFT',
+              'ATTRIBUTION_ERROR',
+              'OVERCLAIM',
+              'UNSUPPORTED',
+            ],
+          },
+          evidence_list: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                source_id: { type: 'STRING' },
+                verbatim_quote: { type: 'STRING' },
+              },
+              required: ['source_id', 'verbatim_quote'],
+            },
+          },
+          error_reason: { type: 'STRING' },
+          suggested_fix: { type: 'STRING', nullable: true },
+        },
+        required: [
+          'sentence_id',
+          'status',
+          'evidence_list',
+          'error_reason',
+          'suggested_fix',
+        ],
+      },
+    },
+  },
+  required: ['results'],
+};
+
 export function buildRightRedTeamResponseSchema(
   defectTags: readonly DefectTag[]
 ): Record<string, unknown> {

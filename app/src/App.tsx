@@ -31,8 +31,11 @@ import {
   auditSingleSentence,
   buildStableSourcesPrefix,
   getTotalSourceChars,
-  LARGE_SOURCE_WARN_CHARS,
 } from './engine/leftAudit';
+import {
+  buildSourceIndex,
+  retrieveRelevantSourcesBlock,
+} from './engine/sourceRetriever';
 import { runRedTeamAudit } from './engine/rightRedTeam';
 import { getDomainProfile } from './engine/domainProfiles';
 import { estimateCostUsd, resolveModelForTier } from './adapters/llmClient';
@@ -296,10 +299,17 @@ export default function App() {
     setShowSplash(true);
   }, []);
 
-  // Persist entire projects workspace automatically
+  // Persist entire projects workspace automatically; warn explicitly if localStorage quota (~5MB) is exceeded.
+  const quotaWarnedRef = useRef(false);
   useEffect(() => {
-    savePersistedWorkspace(workspace);
-  }, [workspace]);
+    const saved = savePersistedWorkspace(workspace);
+    if (!saved && !quotaWarnedRef.current) {
+      quotaWarnedRef.current = true;
+      showToast('本地存储空间已满（约 5MB），大量文献仅本次会话有效，请精简旧项目或导出备份');
+    } else if (saved) {
+      quotaWarnedRef.current = false;
+    }
+  }, [workspace, showToast]);
 
   // Hydrate encrypted API keys from Electron safeStorage
   useEffect(() => {
@@ -667,12 +677,28 @@ export default function App() {
 
   const handleAuditDomainChange = useCallback(
     (domain: AuditDomain) => {
+      if (domain === activeAuditDomain) return;
+      const hasExistingResults =
+        activeDraft.leftCards.length > 0 || activeDraft.rightCard !== null;
       updateDraftById(activeProject.id, activeDraft.id, (d) => ({
         ...d,
         auditDomain: domain,
       }));
+      if (hasExistingResults) {
+        showToast(
+          `领域已切换至「${getDomainProfile(domain).shortLabel}」，可重新审校以应用新规则`
+        );
+      }
     },
-    [activeProject.id, activeDraft.id, updateDraftById]
+    [
+      activeAuditDomain,
+      activeDraft.id,
+      activeDraft.leftCards.length,
+      activeDraft.rightCard,
+      activeProject.id,
+      showToast,
+      updateDraftById,
+    ]
   );
 
   // ========== Run Audit Pipeline ==========
@@ -790,7 +816,22 @@ export default function App() {
       setRetryingCardIds((prev) => ({ ...prev, [card.claim_id]: true }));
       const cardStart = performance.now();
       try {
-        const cachedSourcesPrefix = buildStableSourcesPrefix(activeProject.sources);
+        const sourceIndex = buildSourceIndex(
+          activeProject.sources,
+          activeDraft.content
+        );
+        const sourcesBlockOverride =
+          sourceIndex.retrieval_mode === 'ADAPTIVE_RAG'
+            ? retrieveRelevantSourcesBlock(targetSentence.text, sourceIndex, {
+                topK: 8,
+                maxTotalChars: 4800,
+                maxPerCitedSource: 3,
+              }).block
+            : undefined;
+        const cachedSourcesPrefix =
+          sourceIndex.retrieval_mode === 'FULL_CLOSED_BOOK'
+            ? buildStableSourcesPrefix(activeProject.sources)
+            : '';
         const updated = await auditSingleSentence({
           config,
           sentence: targetSentence,
@@ -798,6 +839,7 @@ export default function App() {
           claimId: card.claim_id,
           domain: activeAuditDomain,
           cachedSourcesPrefix,
+          sourcesBlockOverride,
         });
         updateDraftById(targetProjectId, targetDraftId, (d) => ({
           ...d,
@@ -879,11 +921,16 @@ export default function App() {
       setRetryingCardIds((prev) => ({ ...prev, [card.card_id]: true }));
       const rtStart = performance.now();
       try {
+        const sourceIndex = buildSourceIndex(
+          activeProject.sources,
+          activeDraft.content
+        );
         const updated = await runRedTeamAudit({
           config,
           argumentSentences,
           sources: activeProject.sources,
           domain: activeAuditDomain,
+          sourceIndex,
         });
         if (updated) {
           const redTeamModel = resolveModelForTier(config, 'redTeam');
@@ -1242,7 +1289,7 @@ export default function App() {
     const redTeamModel = resolveModelForTier(config, 'redTeam');
 
     const payload: EvalLogExport = {
-      schema_version: 'stet-eval-v0.4',
+      schema_version: 'stet-eval-v0.5',
       exported_at: new Date().toISOString(),
       case_title: activeDraft.title || '自定义待审稿件',
       audit_domain: activeAuditDomain,
@@ -1279,7 +1326,7 @@ export default function App() {
     };
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const defaultName = `stet-eval-v0.4-${stamp}.json`;
+    const defaultName = `stet-eval-v0.5-${stamp}.json`;
     const content = JSON.stringify(payload, null, 2);
 
     const desktop = getDesktopBridge();
@@ -1358,9 +1405,7 @@ export default function App() {
             onEditorialNoteChange={handleEditorialNoteChange}
             auditDomain={activeAuditDomain}
             onAuditDomainChange={handleAuditDomainChange}
-            sourceCount={activeProject.sources.length}
             totalSourceChars={totalSourceChars}
-            largeSourceThreshold={LARGE_SOURCE_WARN_CHARS}
             evalMode={evalMode}
             sentences={activeDraft.sentences}
             leftCards={activeDraft.leftCards}
