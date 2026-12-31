@@ -55,7 +55,8 @@ export interface RouteResult {
 
 export async function routeSentences(
   config: ApiConfig,
-  sentences: Sentence[]
+  sentences: Sentence[],
+  signal?: AbortSignal
 ): Promise<RouteResult> {
   const userPrompt = JSON.stringify(
     {
@@ -73,6 +74,7 @@ export async function routeSentences(
     userPrompt,
     temperature: 0.0,
     responseSchema: ROUTER_RESPONSE_SCHEMA,
+    signal,
   });
 
   const rawList: RouterOutputItem[] = Array.isArray(response.data)

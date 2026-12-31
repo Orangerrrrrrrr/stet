@@ -27,6 +27,14 @@ import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { DEMO_CASES } from './data/demoCases';
 import { runAuditPipeline } from './engine/pipeline';
 import {
+  auditSingleSentence,
+  buildStableSourcesPrefix,
+  getTotalSourceChars,
+  LARGE_SOURCE_WARN_CHARS,
+} from './engine/leftAudit';
+import { runRedTeamAudit } from './engine/rightRedTeam';
+import { estimateCostUsd } from './adapters/llmClient';
+import {
   AppPreferences,
   LINE_HEIGHT_MAP,
   loadAppPreferences,
@@ -45,6 +53,10 @@ const STORAGE_KEYS = {
   config: 'stet_v03_api_config',
   feedback: 'stet_v03_feedback',
 };
+
+function makeFeedbackKey(draftId: string, cardId: string): string {
+  return `${draftId}:${cardId}`;
+}
 
 const IDLE_TELEMETRY: TelemetryState = {
   status: 'idle',
@@ -177,6 +189,7 @@ export default function App() {
   >(null);
   const [feedbackMap, setFeedbackMap] =
     useState<Record<string, AuditFeedback>>(loadStoredFeedback);
+  const [retryingCardIds, setRetryingCardIds] = useState<Record<string, boolean>>({});
 
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<ActiveHighlight | null>(null);
@@ -219,6 +232,22 @@ export default function App() {
       activeProject.drafts[0],
     [activeProject]
   );
+
+  const totalSourceChars = useMemo(
+    () => getTotalSourceChars(activeProject.sources),
+    [activeProject.sources]
+  );
+
+  const activeDraftFeedbackMap = useMemo(() => {
+    const prefix = `${activeDraft.id}:`;
+    const scoped: Record<string, AuditFeedback> = {};
+    for (const [key, value] of Object.entries(feedbackMap)) {
+      if (key.startsWith(prefix)) {
+        scoped[key.slice(prefix.length)] = value;
+      }
+    }
+    return scoped;
+  }, [activeDraft.id, feedbackMap]);
 
   // Persist reading/theme preferences and apply to root document immediately
   useEffect(() => {
@@ -727,6 +756,166 @@ export default function App() {
     abortRef.current?.abort();
   }, []);
 
+  const handleRetryLeftCard = useCallback(
+    async (card: LeftAuditCard) => {
+      if (config.mode === 'demo') {
+        showToast('请先切换到 OpenAI 或 Gemini 实测模式再重试单句');
+        return;
+      }
+      const targetProjectId = activeProject.id;
+      const targetDraftId = activeDraft.id;
+      const targetSentence = activeDraft.sentences.find(
+        (s) => s.id === card.sentence_id
+      );
+      if (!targetSentence) {
+        showToast('未找到对应原句，请重新运行整篇审校');
+        return;
+      }
+
+      setRetryingCardIds((prev) => ({ ...prev, [card.claim_id]: true }));
+      const cardStart = performance.now();
+      try {
+        const cachedSourcesPrefix = buildStableSourcesPrefix(activeProject.sources);
+        const updated = await auditSingleSentence({
+          config,
+          sentence: targetSentence,
+          sources: activeProject.sources,
+          claimId: card.claim_id,
+          cachedSourcesPrefix,
+        });
+        updateDraftById(targetProjectId, targetDraftId, (d) => ({
+          ...d,
+          leftCards: d.leftCards.map((c) =>
+            c.claim_id === card.claim_id ? updated : c
+          ),
+        }));
+        setTelemetry((prev) => {
+          const prompt_tokens =
+            prev.prompt_tokens + (updated.tokens?.prompt_tokens ?? 0);
+          const completion_tokens =
+            prev.completion_tokens + (updated.tokens?.completion_tokens ?? 0);
+          let checked = prev.checked_evidence_count;
+          let passed = prev.passed_evidence_count;
+          for (const ev of updated.evidence_list) {
+            if (ev.guardrail_tier === 'EMPTY_ALLOWED') continue;
+            checked++;
+            if (ev.guardrail_tier !== 'FAILED_HALLUCINATION') passed++;
+          }
+          return {
+            ...prev,
+            prompt_tokens,
+            completion_tokens,
+            estimated_cost_usd: estimateCostUsd(
+              config,
+              prompt_tokens,
+              completion_tokens
+            ),
+            checked_evidence_count: checked,
+            passed_evidence_count: passed,
+            guardrail_pass_rate_pct:
+              checked > 0 ? Math.round((passed / checked) * 100) : 100,
+          };
+        });
+        showToast(`已重试完成 ${card.sentence_id}`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        updateDraftById(targetProjectId, targetDraftId, (d) => ({
+          ...d,
+          leftCards: d.leftCards.map((c) =>
+            c.claim_id === card.claim_id
+              ? {
+                  ...c,
+                  error_reason: message,
+                  error_message: message,
+                  latency_ms: Math.round(performance.now() - cardStart),
+                }
+              : c
+          ),
+        }));
+        showToast(`重试仍失败：${message.slice(0, 60)}`);
+      } finally {
+        setRetryingCardIds((prev) => {
+          const next = { ...prev };
+          delete next[card.claim_id];
+          return next;
+        });
+      }
+    },
+    [activeProject, activeDraft, config, updateDraftById, showToast]
+  );
+
+  const handleRetryRedTeam = useCallback(
+    async (card: RedTeamResult) => {
+      if (config.mode === 'demo') {
+        showToast('请先切换到 OpenAI 或 Gemini 实测模式再重试红队');
+        return;
+      }
+      const targetProjectId = activeProject.id;
+      const targetDraftId = activeDraft.id;
+      const argumentSentences = activeDraft.sentences.filter((s) =>
+        card.target_sentence_ids.includes(s.id)
+      );
+      if (argumentSentences.length === 0) {
+        showToast('未找到对应核心论点句子');
+        return;
+      }
+
+      setRetryingCardIds((prev) => ({ ...prev, [card.card_id]: true }));
+      const rtStart = performance.now();
+      try {
+        const updated = await runRedTeamAudit({
+          config,
+          argumentSentences,
+          sources: activeProject.sources,
+        });
+        if (updated) {
+          updateDraftById(targetProjectId, targetDraftId, (d) => ({
+            ...d,
+            rightCard: updated,
+          }));
+          setTelemetry((prev) => {
+            const prompt_tokens =
+              prev.prompt_tokens + (updated.tokens?.prompt_tokens ?? 0);
+            const completion_tokens =
+              prev.completion_tokens + (updated.tokens?.completion_tokens ?? 0);
+            return {
+              ...prev,
+              prompt_tokens,
+              completion_tokens,
+              estimated_cost_usd: estimateCostUsd(
+                config,
+                prompt_tokens,
+                completion_tokens
+              ),
+            };
+          });
+          showToast('红队审校重试成功');
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        updateDraftById(targetProjectId, targetDraftId, (d) => ({
+          ...d,
+          rightCard: d.rightCard
+            ? {
+                ...d.rightCard,
+                is_error: true,
+                error_message: message,
+                latency_ms: Math.round(performance.now() - rtStart),
+              }
+            : null,
+        }));
+        showToast(`红队重试仍失败：${message.slice(0, 60)}`);
+      } finally {
+        setRetryingCardIds((prev) => {
+          const next = { ...prev };
+          delete next[card.card_id];
+          return next;
+        });
+      }
+    },
+    [activeProject, activeDraft, config, updateDraftById, showToast]
+  );
+
   // ========== Highlight & Evidence Linkage ==========
   const handleSelectLeftCard = useCallback(
     (
@@ -1011,16 +1200,17 @@ export default function App() {
 
   const handleSetFeedback = useCallback(
     (cardId: string, label: FeedbackLabel, note?: string) => {
+      const key = makeFeedbackKey(activeDraft.id, cardId);
       setFeedbackMap((prev) => ({
         ...prev,
-        [cardId]: {
+        [key]: {
           label,
-          note: note ?? prev[cardId]?.note ?? '',
+          note: note ?? prev[key]?.note ?? '',
           updated_at: new Date().toISOString(),
         },
       }));
     },
-    []
+    [activeDraft.id]
   );
 
   const handleExportEvalLog = useCallback(async () => {
@@ -1059,12 +1249,15 @@ export default function App() {
       })),
       left_cards: activeDraft.leftCards.map((c) => ({
         ...c,
-        feedback: feedbackMap[c.claim_id] ?? null,
+        feedback: feedbackMap[makeFeedbackKey(activeDraft.id, c.claim_id)] ?? null,
       })),
       right_card: activeDraft.rightCard
         ? {
             ...activeDraft.rightCard,
-            feedback: feedbackMap[activeDraft.rightCard.card_id] ?? null,
+            feedback:
+              feedbackMap[
+                makeFeedbackKey(activeDraft.id, activeDraft.rightCard.card_id)
+              ] ?? null,
           }
         : null,
     };
@@ -1147,6 +1340,8 @@ export default function App() {
             draftDirtySinceAudit={activeDraft.draftDirtySinceAudit}
             editorialNote={activeDraft.editorialNote}
             onEditorialNoteChange={handleEditorialNoteChange}
+            totalSourceChars={totalSourceChars}
+            largeSourceThreshold={LARGE_SOURCE_WARN_CHARS}
             evalMode={evalMode}
             sentences={activeDraft.sentences}
             leftCards={activeDraft.leftCards}
@@ -1166,14 +1361,17 @@ export default function App() {
             totalSentences={activeDraft.sentences.length}
             activeCardId={activeCardId}
             resolutions={activeDraft.resolutions}
-            feedbackMap={feedbackMap}
+            feedbackMap={activeDraftFeedbackMap}
             telemetry={telemetry}
             evalMode={evalMode}
+            retryingCardIds={retryingCardIds}
             onSelectLeftCard={handleSelectLeftCard}
             onSelectRedTeam={handleSelectRedTeam}
             onResolveLeftCard={handleResolveLeftCard}
             onResolveRedTeam={handleResolveRedTeam}
             onUndoResolution={handleUndoResolution}
+            onRetryLeftCard={handleRetryLeftCard}
+            onRetryRedTeam={handleRetryRedTeam}
             onCopyRedTeamChecklist={handleCopyRedTeamChecklist}
             onSetFeedback={handleSetFeedback}
           />

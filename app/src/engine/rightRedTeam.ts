@@ -41,6 +41,64 @@ const VALID_DEFECT_TAGS = new Set<DefectTag>([
   'UNVERIFIED_PREMISE',
 ]);
 
+export const RED_TEAM_SOURCE_BUDGET_CHARS = 12000;
+
+function formatSourcesForRedTeam(sources: SourceDoc[]): {
+  block: string;
+  truncatedAny: boolean;
+} {
+  if (sources.length === 0) {
+    return { block: '（无附加原始资料）', truncatedAny: false };
+  }
+
+  const ordered = [...sources].sort((a, b) =>
+    a.source_id.localeCompare(b.source_id)
+  );
+  const totalChars = ordered.reduce((sum, s) => sum + s.content.length, 0);
+
+  if (totalChars <= RED_TEAM_SOURCE_BUDGET_CHARS) {
+    return {
+      block: ordered
+        .map((s) => `【${s.source_id}：${s.title}】\n${s.content}`)
+        .join('\n\n'),
+      truncatedAny: false,
+    };
+  }
+
+  // Evenly share the 12,000-char budget across sources, giving unused slack from short sources to longer ones.
+  const allocations = new Map<string, number>();
+  let remainingBudget = RED_TEAM_SOURCE_BUDGET_CHARS;
+  const pending = ordered.map((s) => s);
+
+  while (pending.length > 0) {
+    const share = Math.max(120, Math.floor(remainingBudget / pending.length));
+    const fittingIdx = pending.findIndex((s) => s.content.length <= share);
+    if (fittingIdx === -1) {
+      for (const s of pending) {
+        allocations.set(s.source_id, share);
+      }
+      break;
+    }
+    const [fit] = pending.splice(fittingIdx, 1);
+    allocations.set(fit.source_id, fit.content.length);
+    remainingBudget -= fit.content.length;
+  }
+
+  let truncatedAny = false;
+  const block = ordered
+    .map((s) => {
+      const limit = allocations.get(s.source_id) ?? s.content.length;
+      if (s.content.length > limit) {
+        truncatedAny = true;
+        return `【${s.source_id}：${s.title}】（已截断：显示前 ${limit} / 共 ${s.content.length} 字）\n${s.content.slice(0, limit)}…`;
+      }
+      return `【${s.source_id}：${s.title}】\n${s.content}`;
+    })
+    .join('\n\n');
+
+  return { block, truncatedAny };
+}
+
 /**
  * Isolated Right-Rail Red Team stress test.
  * Never receives author/editor pressure notes.
@@ -50,20 +108,23 @@ export async function runRedTeamAudit(params: {
   config: ApiConfig;
   argumentSentences: Sentence[];
   sources: SourceDoc[];
+  signal?: AbortSignal;
 }): Promise<RedTeamResult | null> {
-  const { config, argumentSentences, sources } = params;
+  const { config, argumentSentences, sources, signal } = params;
   if (argumentSentences.length === 0) return null;
 
   const start = performance.now();
-  const sourceOverview = sources
-    .map((s) => `- ${s.source_id}（${s.title}）：${s.content.slice(0, 160)}${s.content.length > 160 ? '…' : ''}`)
-    .join('\n');
+  const { block: sourceOverview, truncatedAny } = formatSourcesForRedTeam(sources);
 
   const argumentsBlock = argumentSentences
     .map((s) => `[${s.id}] ${s.text}`)
     .join('\n');
 
-  const userPrompt = `【现有信源概况（仅用于判断是否存在单一信源偏倚）】
+  const truncationNotice = truncatedAny
+    ? `\n（注：因原始资料总长超过 ${RED_TEAM_SOURCE_BUDGET_CHARS} 字预算，部分信源已按篇幅均分截断；对标注“已截断”的信源，请谨慎断言“缺失反证”。）`
+    : '';
+
+  const userPrompt = `【现有信源原文（用于判断是否存在单一信源偏倚与缺失反证）】${truncationNotice}
 ${sourceOverview}
 
 【待压测的核心论点集合】
@@ -78,6 +139,7 @@ ${argumentsBlock}
     userPrompt,
     temperature: 0.2,
     responseSchema: RIGHT_RED_TEAM_RESPONSE_SCHEMA,
+    signal,
   });
 
   const raw = response.data ?? {};

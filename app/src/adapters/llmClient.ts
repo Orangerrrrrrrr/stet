@@ -8,6 +8,91 @@ export interface LLMJsonRequest {
   userPrompt: string;
   temperature: number;
   responseSchema?: Record<string, unknown>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 30000;
+const RETRY_DELAYS_MS = [1500, 4000];
+
+function createAbortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError');
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function isUnsupportedResponseFormatError(status: number, bodyText: string): boolean {
+  return status === 400 && /response_format|json_object/i.test(bodyText);
+}
+
+function createCombinedSignal(
+  outerSignal: AbortSignal | undefined,
+  timeoutMs: number
+): {
+  signal: AbortSignal;
+  didTimeout: () => boolean;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onOuterAbort = () => {
+    controller.abort(outerSignal?.reason);
+  };
+
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      controller.abort(outerSignal.reason);
+    } else {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+  }
+
+  const timer = globalThis.setTimeout(() => {
+    if (!controller.signal.aborted) {
+      timedOut = true;
+      controller.abort(new Error(`Timeout after ${timeoutMs}ms`));
+    }
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      if (outerSignal) {
+        outerSignal.removeEventListener('abort', onOuterAbort);
+      }
+    },
+  };
 }
 
 export interface LLMJsonResponse<T> {
@@ -91,37 +176,155 @@ function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-async function postJsonRequest(
+async function postJsonRequestOnce(
   targetUrl: string,
   headers: Record<string, string>,
   body: unknown,
-  useProxy: boolean
+  useProxy: boolean,
+  outerSignal: AbortSignal | undefined,
+  timeoutMs: number
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  // In Electron Desktop mode, always route through main process to bypass browser CORS natively.
-  const desktop = getDesktopBridge();
-  if (desktop) {
-    return desktop.llmFetch({ targetUrl, headers, body });
+  if (outerSignal?.aborted) {
+    throw createAbortError();
   }
 
-  const res = useProxy
-    ? await fetch('/.netlify/functions/llm-proxy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetUrl, headers, body }),
-      })
-    : await fetch(targetUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      });
+  const combined = createCombinedSignal(outerSignal, timeoutMs);
 
-  const text = await res.text();
-  return { ok: res.ok, status: res.status, text };
+  try {
+    // In Electron Desktop mode, keep electron/main.cjs untouched and race the IPC promise
+    // against our renderer-side AbortSignal + timeout so stop/timeout always unwinds promptly.
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      return await new Promise<{ ok: boolean; status: number; text: string }>(
+        (resolve, reject) => {
+          const onAbort = () => {
+            if (outerSignal?.aborted) {
+              reject(createAbortError());
+            } else {
+              reject(new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s）`));
+            }
+          };
+          if (combined.signal.aborted) {
+            onAbort();
+            return;
+          }
+          combined.signal.addEventListener('abort', onAbort, { once: true });
+          desktop
+            .llmFetch({ targetUrl, headers, body })
+            .then((res) => {
+              combined.signal.removeEventListener('abort', onAbort);
+              resolve(res);
+            })
+            .catch((err) => {
+              combined.signal.removeEventListener('abort', onAbort);
+              reject(err);
+            });
+        }
+      );
+    }
+
+    const res = useProxy
+      ? await fetch('/.netlify/functions/llm-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetUrl, headers, body }),
+          signal: combined.signal,
+        })
+      : await fetch(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: combined.signal,
+        });
+
+    const text = await res.text();
+    return { ok: res.ok, status: res.status, text };
+  } catch (err) {
+    if (outerSignal?.aborted) {
+      throw createAbortError();
+    }
+    if (combined.didTimeout()) {
+      throw new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s）`);
+    }
+    if (isAbortError(err)) {
+      throw createAbortError();
+    }
+    throw err;
+  } finally {
+    combined.cleanup();
+  }
+}
+
+async function postJsonRequestWithRetry(params: {
+  targetUrl: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  useProxy: boolean;
+  signal?: AbortSignal;
+  timeoutMs: number;
+  allowStripResponseFormat?: boolean;
+}): Promise<{ ok: boolean; status: number; text: string }> {
+  const {
+    targetUrl,
+    headers,
+    useProxy,
+    signal,
+    timeoutMs,
+    allowStripResponseFormat = false,
+  } = params;
+  const payload: Record<string, unknown> = { ...params.body };
+  let strippedResponseFormat = false;
+  let retryCount = 0;
+
+  while (true) {
+    const res = await postJsonRequestOnce(
+      targetUrl,
+      headers,
+      payload,
+      useProxy,
+      signal,
+      timeoutMs
+    );
+
+    if (res.ok) {
+      return res;
+    }
+
+    // OpenAI-compatible fallback: strip response_format once if rejected with HTTP 400
+    if (
+      allowStripResponseFormat &&
+      !strippedResponseFormat &&
+      'response_format' in payload &&
+      isUnsupportedResponseFormatError(res.status, res.text)
+    ) {
+      strippedResponseFormat = true;
+      delete payload.response_format;
+      continue;
+    }
+
+    // Retry HTTP 429 and 5xx with exponential backoff (1500ms -> 4000ms)
+    if (isRetryableStatus(res.status) && retryCount < RETRY_DELAYS_MS.length) {
+      const waitMs = RETRY_DELAYS_MS[retryCount++];
+      await sleepWithAbort(waitMs, signal);
+      continue;
+    }
+
+    return res;
+  }
 }
 
 export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonResponse<T>> {
   const start = performance.now();
-  const { config, tier, systemPrompt, userPrompt, temperature, responseSchema } = req;
+  const {
+    config,
+    tier,
+    systemPrompt,
+    userPrompt,
+    temperature,
+    responseSchema,
+    signal,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = req;
 
   if (config.mode === 'openai') {
     const cfg = config.openai;
@@ -148,11 +351,25 @@ export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonRespon
       payload.temperature = temperature;
     }
 
-    const res = await postJsonRequest(targetUrl, headers, payload, cfg.useProxy);
+    const res = await postJsonRequestWithRetry({
+      targetUrl,
+      headers,
+      body: payload,
+      useProxy: cfg.useProxy,
+      signal,
+      timeoutMs,
+      allowStripResponseFormat: true,
+    });
     if (!res.ok) {
       throw new Error(`OpenAI 兼容接口请求失败 (${res.status})：${res.text.slice(0, 240)}`);
     }
     const json = JSON.parse(res.text);
+    const finishReason = json?.choices?.[0]?.finish_reason;
+    if (finishReason === 'length') {
+      throw new Error(
+        '模型输出因达到长度上限被截断（finish_reason=length），未能生成完整 JSON。'
+      );
+    }
     const rawText: string = json?.choices?.[0]?.message?.content ?? '';
     const usage: TokenUsage = {
       prompt_tokens: Number(json?.usage?.prompt_tokens ?? 0),
@@ -186,7 +403,7 @@ export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonRespon
     if (responseSchema) {
       generationConfig.responseSchema = responseSchema;
     }
-    const payload = {
+    const payload: Record<string, unknown> = {
       systemInstruction: {
         parts: [{ text: systemPrompt }],
       },
@@ -199,11 +416,24 @@ export async function callLLMJson<T>(req: LLMJsonRequest): Promise<LLMJsonRespon
       generationConfig,
     };
 
-    const res = await postJsonRequest(targetUrl, headers, payload, cfg.useProxy);
+    const res = await postJsonRequestWithRetry({
+      targetUrl,
+      headers,
+      body: payload,
+      useProxy: cfg.useProxy,
+      signal,
+      timeoutMs,
+    });
     if (!res.ok) {
       throw new Error(`Gemini 原生接口请求失败 (${res.status})：${res.text.slice(0, 240)}`);
     }
     const json = JSON.parse(res.text);
+    const finishReason = json?.candidates?.[0]?.finishReason;
+    if (finishReason === 'MAX_TOKENS') {
+      throw new Error(
+        'Gemini 输出因达到 maxOutputTokens 上限被截断（finishReason=MAX_TOKENS），未能生成完整 JSON。'
+      );
+    }
     const rawText: string =
       json?.candidates?.[0]?.content?.parts
         ?.map((p: { text?: string }) => p.text ?? '')

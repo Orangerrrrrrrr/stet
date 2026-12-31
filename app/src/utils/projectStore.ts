@@ -34,43 +34,47 @@ export function createBlankDraft(
   };
 }
 
-export function createDefaultDemoProject(): ProjectWorkspace {
+export function createDefaultDemoProjects(): ProjectWorkspace[] {
   const now = new Date().toISOString();
-  const mergedSources: SourceDoc[] = [];
-  for (const dc of DEMO_CASES) {
-    for (const s of dc.sources) {
-      if (!mergedSources.some((existing) => existing.source_id === s.source_id)) {
-        mergedSources.push({ ...s });
-      }
-    }
-  }
+  return DEMO_CASES.map((dc) => {
+    const sources: SourceDoc[] = dc.sources.map((s) => ({ ...s }));
+    const draft: DraftDocument = {
+      id: `demo_draft_${dc.id}`,
+      title: dc.title.replace(/[《》]/g, ''),
+      content: dc.draft,
+      auditedDraftSnapshot: '',
+      draftDirtySinceAudit: false,
+      editorialNote: dc.editorial_note_demo,
+      demoCaseId: dc.id,
+      sentences: [],
+      leftCards: [],
+      rightCard: null,
+      resolutions: {},
+      updatedAt: now,
+    };
+    const shortName =
+      dc.id === 'demo-battery-layoff'
+        ? '示例 1 · 固态电池与裁员'
+        : dc.id === 'demo-airfare-marathon'
+          ? '示例 2 · 航线与马拉松'
+          : `${dc.code} · ${draft.title}`;
 
-  const drafts: DraftDocument[] = DEMO_CASES.map((dc) => ({
-    id: `demo_draft_${dc.id}`,
-    title: dc.title.replace(/[《》]/g, ''),
-    content: dc.draft,
-    auditedDraftSnapshot: '',
-    draftDirtySinceAudit: false,
-    editorialNote: dc.editorial_note_demo,
-    demoCaseId: dc.id,
-    sentences: [],
-    leftCards: [],
-    rightCard: null,
-    resolutions: {},
-    updatedAt: now,
-  }));
+    return {
+      id: `project_${dc.id}`,
+      name: shortName,
+      isDemoProject: true,
+      sources,
+      drafts: [draft],
+      activeDraftId: draft.id,
+      activeSourceId: sources[0]?.source_id ?? 'SRC_A',
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+}
 
-  return {
-    id: 'project_demo_default',
-    name: '演示项目 · 深度报道样例',
-    isDemoProject: true,
-    sources: mergedSources,
-    drafts,
-    activeDraftId: drafts[0].id,
-    activeSourceId: mergedSources[0]?.source_id ?? 'SRC_A',
-    createdAt: now,
-    updatedAt: now,
-  };
+export function createDefaultDemoProject(): ProjectWorkspace {
+  return createDefaultDemoProjects()[0];
 }
 
 export function createNewProject(name: string): ProjectWorkspace {
@@ -106,23 +110,42 @@ export function loadPersistedWorkspace(): PersistedWorkspaceState {
           (p) => p && p.id && Array.isArray(p.drafts) && p.drafts.length > 0
         );
         if (validProjects.length > 0) {
-          const activeId = validProjects.some(
+          // Migrate legacy merged demo project (project_demo_default) into isolated per-case projects
+          // only if it contains exclusively demo drafts, so zero user-created data is ever lost.
+          const migrated: ProjectWorkspace[] = [];
+          let activeId = validProjects.some(
             (p) => p.id === parsed.activeProjectId
           )
             ? parsed.activeProjectId!
             : validProjects[0].id;
-          return { projects: validProjects, activeProjectId: activeId };
+
+          for (const proj of validProjects) {
+            const isLegacyMergedDemo =
+              proj.id === 'project_demo_default' &&
+              proj.drafts.every((d) => Boolean(d.demoCaseId));
+            if (isLegacyMergedDemo) {
+              const splitDemos = createDefaultDemoProjects();
+              migrated.push(...splitDemos);
+              if (activeId === proj.id) {
+                activeId = splitDemos[0].id;
+              }
+            } else {
+              migrated.push(proj);
+            }
+          }
+
+          return { projects: migrated, activeProjectId: activeId };
         }
       }
     }
   } catch {
-    // Fallback to default seeded demo project
+    // Fallback to default seeded demo projects
   }
 
-  const demo = createDefaultDemoProject();
+  const demos = createDefaultDemoProjects();
   return {
-    projects: [demo],
-    activeProjectId: demo.id,
+    projects: demos,
+    activeProjectId: demos[0].id,
   };
 }
 

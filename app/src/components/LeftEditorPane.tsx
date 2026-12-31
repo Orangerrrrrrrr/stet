@@ -55,6 +55,8 @@ interface LeftEditorPaneProps {
   draftDirtySinceAudit: boolean;
   editorialNote: string;
   onEditorialNoteChange: (value: string) => void;
+  totalSourceChars?: number;
+  largeSourceThreshold?: number;
   evalMode: boolean;
   sentences: Sentence[];
   leftCards: LeftAuditCard[];
@@ -129,6 +131,8 @@ export function LeftEditorPane({
   draftDirtySinceAudit,
   editorialNote,
   onEditorialNoteChange,
+  totalSourceChars = 0,
+  largeSourceThreshold = 25000,
   evalMode,
   sentences,
   leftCards,
@@ -222,6 +226,8 @@ export function LeftEditorPane({
       if (isRecentlyAccepted) classes.push('animate-accept-flash');
     } else if (resolution?.action === 'stet') {
       classes.push('prose-stet');
+    } else if (card && card.is_error) {
+      classes.push('prose-navy');
     } else if (card && card.status !== 'VERIFIED') {
       if (card.status === 'ATTRIBUTION_ERROR') {
         classes.push('prose-navy');
@@ -427,6 +433,15 @@ export function LeftEditorPane({
             </span>
           </div>
         </div>
+
+        {/* Large Source Length Gentle Hint (non-blocking) */}
+        {totalSourceChars > largeSourceThreshold && (
+          <div className="shrink-0 px-5 py-2 chip-amber border-x-0 border-t-0 flex items-center justify-between gap-2 text-[12px]">
+            <span>
+              当前项目原始资料共 <strong className="font-mono font-medium">{totalSourceChars.toLocaleString()}</strong> 字（超过 {largeSourceThreshold.toLocaleString()} 字），全量闭卷核查将增加 Token 消耗，建议按需精简无关资料。
+            </span>
+          </div>
+        )}
 
         {/* Manual Edit Hint */}
         {draftDirtySinceAudit && hasAudit && (

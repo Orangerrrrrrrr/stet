@@ -95,7 +95,8 @@ export type LeftAuditStatus =
   | 'ATTRIBUTION_ERROR'
   | 'OVERCLAIM'
   | 'UNSUPPORTED'
-  | 'DIRECT_QUOTE_TAMPERED';
+  | 'DIRECT_QUOTE_TAMPERED'
+  | 'AUDIT_ERROR';
 
 export type GuardrailTier =
   | 'TIER1_EXACT'
@@ -132,6 +133,8 @@ export interface LeftAuditCard {
   latency_ms: number;
   tokens?: TokenUsage;
   case_tag?: string;
+  is_error?: boolean;
+  error_message?: string;
 }
 
 export type DefectTag =
@@ -160,6 +163,8 @@ export interface RedTeamResult {
   latency_ms: number;
   tokens?: TokenUsage;
   case_tag?: string;
+  is_error?: boolean;
+  error_message?: string;
 }
 
 export type FeedbackLabel = 'valid_catch' | 'false_positive' | 'nitpick';

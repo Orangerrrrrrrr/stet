@@ -93,7 +93,13 @@ export function splitSentencesWithOffsets(rawDraft: string): Sentence[] {
  */
 export interface IsolatedAuditPayload {
   sources: Array<{ source_id: string; title: string; content: string }>;
-  sentences: Array<{ id: string; index: number; text: string }>;
+  sentences: Array<{
+    id: string;
+    index: number;
+    text: string;
+    char_start: number;
+    char_end: number;
+  }>;
   editorialNoteStripped: true;
   strippedNoteCharCount: number;
 }
@@ -117,6 +123,8 @@ export function buildIsolatedPayload(input: {
       id: s.id,
       index: s.index,
       text: s.text,
+      char_start: s.char_start,
+      char_end: s.char_end,
     })),
     editorialNoteStripped: true,
     strippedNoteCharCount,

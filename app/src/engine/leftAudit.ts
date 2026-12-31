@@ -58,6 +58,26 @@ function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   };
 }
 
+export const LARGE_SOURCE_WARN_CHARS = 25000;
+
+/**
+ * Build a deterministic, byte-stable sources prefix placed at the very start of
+ * userPrompt so DeepSeek / Gemini automatic Prefix Caching hits across all sentences.
+ */
+export function buildStableSourcesPrefix(sources: SourceDoc[]): string {
+  const ordered = [...sources].sort((a, b) =>
+    a.source_id.localeCompare(b.source_id)
+  );
+  const sourceBlock = ordered
+    .map((s) => `【${s.source_id}：${s.title}】\n${s.content}`)
+    .join('\n\n');
+  return `【原始资料列表】\n${sourceBlock}`;
+}
+
+export function getTotalSourceChars(sources: SourceDoc[]): number {
+  return sources.reduce((sum, s) => sum + s.content.length, 0);
+}
+
 /**
  * Audit a single sentence against all source documents (closed-book),
  * then enforce two-tier verbatim substring guardrails with 1 silent retry on failure.
@@ -67,16 +87,15 @@ export async function auditSingleSentence(params: {
   sentence: Sentence;
   sources: SourceDoc[];
   claimId: string;
+  cachedSourcesPrefix?: string;
+  signal?: AbortSignal;
 }): Promise<LeftAuditCard> {
-  const { config, sentence, sources, claimId } = params;
+  const { config, sentence, sources, claimId, cachedSourcesPrefix, signal } = params;
   const start = performance.now();
 
-  const sourceBlock = sources
-    .map((s) => `【${s.source_id}：${s.title}】\n${s.content}`)
-    .join('\n\n');
+  const stablePrefix = cachedSourcesPrefix ?? buildStableSourcesPrefix(sources);
 
-  const userPrompt = `【原始资料列表】
-${sourceBlock}
+  const userPrompt = `${stablePrefix}
 
 【待审句子】（claim_id=${claimId}）
 ${sentence.text}
@@ -90,6 +109,7 @@ ${sentence.text}
     userPrompt,
     temperature: 0.1,
     responseSchema: LEFT_AUDIT_RESPONSE_SCHEMA,
+    signal,
   });
 
   let totalUsage: TokenUsage = firstRes.usage;
@@ -126,6 +146,7 @@ ${failedSummary}
         userPrompt: retryPrompt,
         temperature: 0.0,
         responseSchema: LEFT_AUDIT_RESPONSE_SCHEMA,
+        signal,
       });
       totalUsage = addUsage(totalUsage, retryRes.usage);
       const retryRaw = retryRes.data ?? {};
@@ -152,7 +173,13 @@ ${failedSummary}
       } else {
         guardrailStatus = 'FAILED_HALLUCINATION';
       }
-    } catch {
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        throw err;
+      }
       guardrailStatus = 'FAILED_HALLUCINATION';
     }
   }

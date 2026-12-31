@@ -15,7 +15,10 @@ import {
   repairUnclosedPunctuation,
   validateEvidenceList,
 } from './guardrails';
-import { auditSingleSentence } from './leftAudit';
+import {
+  auditSingleSentence,
+  buildStableSourcesPrefix,
+} from './leftAudit';
 import { buildIsolatedPayload } from './preprocessor';
 import { buildTamperedQuoteCard, matchDirectQuotes } from './quoteMatcher';
 import { runRedTeamAudit } from './rightRedTeam';
@@ -149,16 +152,13 @@ export async function runAuditPipeline(
   // ========== STAGE 0: Deterministic preprocessing & physical isolation ==========
   const isolated = buildIsolatedPayload({ sources, draft, editorialNote });
   // NOTE: editorialNote is physically dropped in `isolated`; never passed downstream!
-  let sentences: Sentence[] = isolated.sentences.map((s) => {
-    const startIdx = draft.indexOf(s.text);
-    return {
-      id: s.id,
-      index: s.index,
-      text: s.text,
-      char_start: startIdx >= 0 ? startIdx : 0,
-      char_end: startIdx >= 0 ? startIdx + s.text.length : s.text.length,
-    };
-  });
+  let sentences: Sentence[] = isolated.sentences.map((s) => ({
+    id: s.id,
+    index: s.index,
+    text: s.text,
+    char_start: s.char_start,
+    char_end: s.char_end,
+  }));
   telemetry.total_sentences = sentences.length;
   callbacks.onSentencesReady(sentences);
   emitTelemetry();
@@ -320,7 +320,7 @@ export async function runAuditPipeline(
   telemetry.stage = 'Stage 1 · 轻量路由模型分诊中…';
   emitTelemetry();
 
-  const routeResult = await routeSentences(config, sentences);
+  const routeResult = await routeSentences(config, sentences, signal);
   sentences = routeResult.sentences;
   telemetry.skipped_sentences = routeResult.skippedCount;
   telemetry.skip_ratio_pct = routeResult.skipRatioPct;
@@ -351,22 +351,65 @@ export async function runAuditPipeline(
   }
   const argumentSentences = sentences.filter((s) => s.route === 'ARGUMENT');
 
+  // Build deterministic sources prefix ONCE for byte-stable Prompt Prefix Caching across all sentences.
+  const cachedSourcesPrefix = buildStableSourcesPrefix(sources);
+
   telemetry.stage = `Stage 2 · 双轨并发审校中（左轨 ${leftCandidates.length} 句 / 右轨 ${argumentSentences.length} 句）`;
   emitTelemetry();
 
+  let failedLeftCount = 0;
+  let redTeamFailed = false;
+
+  const isAbort = (err: unknown): boolean =>
+    Boolean(signal?.aborted) ||
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError');
+
   const leftPromise = runWithConcurrency(leftCandidates, 3, async (sentence, idx) => {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const card = await auditSingleSentence({
-      config,
-      sentence,
-      sources,
-      claimId: `C${String(idx + 1).padStart(2, '0')}`,
-    });
-    addTokens(telemetry, config, card.tokens);
-    updateGuardrailStats(telemetry, card);
-    recordFirstCard();
-    callbacks.onLeftCard(card);
-    emitTelemetry();
+    const claimId = `C${String(idx + 1).padStart(2, '0')}`;
+    const cardStart = performance.now();
+    try {
+      const card = await auditSingleSentence({
+        config,
+        sentence,
+        sources,
+        claimId,
+        cachedSourcesPrefix,
+        signal,
+      });
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      addTokens(telemetry, config, card.tokens);
+      updateGuardrailStats(telemetry, card);
+      recordFirstCard();
+      callbacks.onLeftCard(card);
+      emitTelemetry();
+    } catch (err) {
+      if (isAbort(err)) throw err;
+      failedLeftCount++;
+      const message = err instanceof Error ? err.message : String(err);
+      const errorCard: LeftAuditCard = {
+        claim_id: claimId,
+        sentence_id: sentence.id,
+        sentence_index: sentence.index,
+        sentence_text: sentence.text,
+        origin: 'LEFT_AUDIT',
+        status: 'AUDIT_ERROR',
+        evidence_list: [],
+        error_reason: message,
+        suggested_fix: null,
+        quote_guardrail_status: 'PASSED',
+        auto_repaired: false,
+        retried_once: false,
+        latency_ms: Math.round(performance.now() - cardStart),
+        tokens: { prompt_tokens: 0, completion_tokens: 0 },
+        is_error: true,
+        error_message: message,
+      };
+      recordFirstCard();
+      callbacks.onLeftCard(errorCard);
+      emitTelemetry();
+    }
   });
 
   const rightPromise = (async () => {
@@ -374,22 +417,61 @@ export async function runAuditPipeline(
       callbacks.onRightCard(null);
       return;
     }
-    const redTeam = await runRedTeamAudit({
-      config,
-      argumentSentences,
-      sources,
-    });
-    if (redTeam) {
-      addTokens(telemetry, config, redTeam.tokens);
+    const rtStart = performance.now();
+    try {
+      const redTeam = await runRedTeamAudit({
+        config,
+        argumentSentences,
+        sources,
+        signal,
+      });
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (redTeam) {
+        addTokens(telemetry, config, redTeam.tokens);
+        recordFirstCard();
+      }
+      callbacks.onRightCard(redTeam);
+      emitTelemetry();
+    } catch (err) {
+      if (isAbort(err)) throw err;
+      redTeamFailed = true;
+      const message = err instanceof Error ? err.message : String(err);
+      const degradedCard: RedTeamResult = {
+        card_id: 'RT01',
+        target_sentence_ids: argumentSentences.map((s) => s.id),
+        neutralized_proposition: '',
+        defect_tags: [],
+        fatal_flaws: [],
+        missing_source_roles: [],
+        publish_redline: '',
+        actual_lengths: {
+          fatal_flaws_max: 0,
+          fatal_flaws_each: [],
+          publish_redline: 0,
+          total_chars: 0,
+        },
+        format_overflow: false,
+        latency_ms: Math.round(performance.now() - rtStart),
+        tokens: { prompt_tokens: 0, completion_tokens: 0 },
+        is_error: true,
+        error_message: message,
+      };
       recordFirstCard();
+      callbacks.onRightCard(degradedCard);
+      emitTelemetry();
     }
-    callbacks.onRightCard(redTeam);
-    emitTelemetry();
   })();
 
   await Promise.all([leftPromise, rightPromise]);
 
   telemetry.status = 'done';
-  telemetry.stage = '审校完成 · 全部硬校验已执行';
+  if (failedLeftCount > 0 || redTeamFailed) {
+    const parts: string[] = [];
+    if (failedLeftCount > 0) parts.push(`${failedLeftCount} 句左轨失败`);
+    if (redTeamFailed) parts.push('红队失败');
+    telemetry.stage = `审校完成 · 含局部异常（${parts.join('、')}，可单卡重试）`;
+  } else {
+    telemetry.stage = '审校完成 · 全部硬校验已执行';
+  }
   emitTelemetry();
 }

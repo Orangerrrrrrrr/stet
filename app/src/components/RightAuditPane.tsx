@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCopy,
+  Loader2,
   MessageSquarePlus,
   RotateCcw,
   ShieldAlert,
@@ -34,6 +35,7 @@ interface RightAuditPaneProps {
   feedbackMap: Record<string, AuditFeedback>;
   telemetry: TelemetryState;
   evalMode: boolean;
+  retryingCardIds?: Record<string, boolean>;
   onSelectLeftCard: (
     card: LeftAuditCard,
     options?: { openSourceDrawer?: boolean; focusedEvidenceIdx?: number }
@@ -42,6 +44,8 @@ interface RightAuditPaneProps {
   onResolveLeftCard: (card: LeftAuditCard, action: 'accepted' | 'stet') => void;
   onResolveRedTeam: (card: RedTeamResult) => void;
   onUndoResolution: (cardId: string) => void;
+  onRetryLeftCard?: (card: LeftAuditCard) => void;
+  onRetryRedTeam?: (card: RedTeamResult) => void;
   onCopyRedTeamChecklist: (card: RedTeamResult) => void;
   onSetFeedback: (cardId: string, label: FeedbackLabel, note?: string) => void;
 }
@@ -84,6 +88,11 @@ const STATUS_META: Record<
     label: '直接引语被改动',
     pillClass: 'chip-cinnabar',
     accentDot: 'bg-cinnabar',
+  },
+  AUDIT_ERROR: {
+    label: '单句核查失败',
+    pillClass: 'chip-amber',
+    accentDot: 'bg-amberink',
   },
 };
 
@@ -262,11 +271,14 @@ export function RightAuditPane({
   feedbackMap,
   telemetry,
   evalMode,
+  retryingCardIds = {},
   onSelectLeftCard,
   onSelectRedTeam,
   onResolveLeftCard,
   onResolveRedTeam,
   onUndoResolution,
+  onRetryLeftCard,
+  onRetryRedTeam,
   onCopyRedTeamChecklist,
   onSetFeedback,
 }: RightAuditPaneProps) {
@@ -313,14 +325,24 @@ export function RightAuditPane({
   );
 
   const pendingRiskCount = useMemo(
-    () => riskCards.filter((c) => !resolutions[c.claim_id]).length,
+    () =>
+      riskCards.filter(
+        (c) => !c.is_error && c.status !== 'AUDIT_ERROR' && !resolutions[c.claim_id]
+      ).length,
     [riskCards, resolutions]
+  );
+
+  const errorCardCount = useMemo(
+    () => riskCards.filter((c) => c.is_error || c.status === 'AUDIT_ERROR').length,
+    [riskCards]
   );
 
   const showRedTeamCard = Boolean(
     rightCard && (!resolutions[rightCard.card_id] || Boolean(flightSlots[rightCard.card_id]))
   );
-  const redTeamPending = Boolean(rightCard && !resolutions[rightCard.card_id]);
+  const redTeamPending = Boolean(
+    rightCard && !rightCard.is_error && !resolutions[rightCard.card_id]
+  );
 
   const resolvedEntries = useMemo<ResolvedEntry[]>(() => {
     const list: ResolvedEntry[] = [];
@@ -510,7 +532,9 @@ export function RightAuditPane({
     hasAnyResult &&
     telemetry.status === 'done' &&
     pendingRiskCount === 0 &&
+    errorCardCount === 0 &&
     !redTeamPending &&
+    !rightCard?.is_error &&
     Object.keys(flightSlots).length === 0;
 
   return (
@@ -544,14 +568,30 @@ export function RightAuditPane({
                   <>
                     <span className="opacity-30">·</span>
                     <span>
-                      <strong
-                        className={`font-semibold ${
-                          redTeamPending ? 'text-navy' : 'text-muted'
-                        }`}
-                      >
-                        {redTeamPending ? 1 : 0}
-                      </strong>{' '}
-                      处红队提醒
+                      {rightCard.is_error ? (
+                        <strong className="font-semibold text-amberink">
+                          红队异常
+                        </strong>
+                      ) : (
+                        <>
+                          <strong
+                            className={`font-semibold ${
+                              redTeamPending ? 'text-navy' : 'text-muted'
+                            }`}
+                          >
+                            {redTeamPending ? 1 : 0}
+                          </strong>{' '}
+                          处红队提醒
+                        </>
+                      )}
+                    </span>
+                  </>
+                )}
+                {errorCardCount > 0 && (
+                  <>
+                    <span className="opacity-30">·</span>
+                    <span className="text-amberink font-medium">
+                      {errorCardCount} 句失败待重试
                     </span>
                   </>
                 )}
@@ -870,60 +910,86 @@ export function RightAuditPane({
                     </div>
                   )}
 
-                  {/* 3D Flip Tactile Action Buttons */}
-                  <div
-                    className="mt-4 flex items-center gap-2.5 flex-wrap"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {card.suggested_fix && (
+                  {/* Action Buttons (Error retry vs. 3D Flip Resolution) */}
+                  {card.is_error || card.status === 'AUDIT_ERROR' ? (
+                    <div
+                      className="mt-4 flex items-center gap-2.5 flex-wrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        disabled={Boolean(retryingCardIds[card.claim_id])}
+                        onClick={() => onRetryLeftCard?.(card)}
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium px-4 py-1.5 rounded-full bg-navy text-white hover:bg-navy/90 shadow-sm transition-colors disabled:opacity-60"
+                      >
+                        {retryingCardIds[card.claim_id] ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.9} />
+                        )}
+                        <span>
+                          {retryingCardIds[card.claim_id] ? '重试中…' : '重试本句'}
+                        </span>
+                      </button>
+                      <span className="text-[11.5px] text-muted truncate max-w-[260px]">
+                        原句：{card.sentence_text}
+                      </span>
+                    </div>
+                  ) : (
+                    <div
+                      className="mt-4 flex items-center gap-2.5 flex-wrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {card.suggested_fix && (
+                        <FlipActionButton
+                          flipped={flippedAction === 'accepted'}
+                          disabled={Boolean(flippedAction)}
+                          frontClass="bg-ink text-white hover:bg-ink/88 shadow-sm"
+                          backClass="bg-sage text-white shadow-sm"
+                          frontContent={
+                            <>
+                              <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
+                              <span>
+                                {isZeroTokenQuote ? '还原原话' : '采纳修改'}
+                              </span>
+                            </>
+                          }
+                          backContent={
+                            <>
+                              <Check className="w-3.5 h-3.5" strokeWidth={2.4} />
+                              <span>
+                                {isZeroTokenQuote ? '已还原' : '已采纳'}
+                              </span>
+                            </>
+                          }
+                          onClick={() =>
+                            triggerResolveSequence(card.claim_id, 'accepted', () =>
+                              onResolveLeftCard(card, 'accepted')
+                            )
+                          }
+                        />
+                      )}
+
                       <FlipActionButton
-                        flipped={flippedAction === 'accepted'}
+                        flipped={flippedAction === 'stet'}
                         disabled={Boolean(flippedAction)}
-                        frontClass="bg-ink text-white hover:bg-ink/88 shadow-sm"
-                        backClass="bg-sage text-white shadow-sm"
-                        frontContent={
-                          <>
-                            <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
-                            <span>
-                              {isZeroTokenQuote ? '还原原话' : '采纳修改'}
-                            </span>
-                          </>
-                        }
+                        frontClass="bg-white/75 hover:bg-white text-ink-secondary hover:text-ink border border-white/90 shadow-xs"
+                        backClass="bg-ink/85 text-white shadow-sm"
+                        frontContent={<span>保留原句 (Stet)</span>}
                         backContent={
                           <>
                             <Check className="w-3.5 h-3.5" strokeWidth={2.4} />
-                            <span>
-                              {isZeroTokenQuote ? '已还原' : '已采纳'}
-                            </span>
+                            <span>Stet 已保留</span>
                           </>
                         }
                         onClick={() =>
-                          triggerResolveSequence(card.claim_id, 'accepted', () =>
-                            onResolveLeftCard(card, 'accepted')
+                          triggerResolveSequence(card.claim_id, 'stet', () =>
+                            onResolveLeftCard(card, 'stet')
                           )
                         }
                       />
-                    )}
-
-                    <FlipActionButton
-                      flipped={flippedAction === 'stet'}
-                      disabled={Boolean(flippedAction)}
-                      frontClass="bg-white/75 hover:bg-white text-ink-secondary hover:text-ink border border-white/90 shadow-xs"
-                      backClass="bg-ink/85 text-white shadow-sm"
-                      frontContent={<span>保留原句 (Stet)</span>}
-                      backContent={
-                        <>
-                          <Check className="w-3.5 h-3.5" strokeWidth={2.4} />
-                          <span>Stet 已保留</span>
-                        </>
-                      }
-                      onClick={() =>
-                        triggerResolveSequence(card.claim_id, 'stet', () =>
-                          onResolveLeftCard(card, 'stet')
-                        )
-                      }
-                    />
-                  </div>
+                    </div>
+                  )}
 
                   {evalMode && (
                     <EvalFeedbackBar
@@ -969,27 +1035,61 @@ export function RightAuditPane({
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2.5 py-1 rounded-full chip-navy">
-                          <span className="w-1.5 h-1.5 rounded-full bg-navy" />
-                          总编红队提醒
-                        </span>
-                        {rightCard.defect_tags.slice(0, 3).map((tag) => (
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2.5 py-1 rounded-full ${
+                            rightCard.is_error ? 'chip-amber' : 'chip-navy'
+                          }`}
+                        >
                           <span
-                            key={tag}
-                            className="text-[11px] text-ink-secondary bg-white/65 px-2 py-0.5 rounded-full border border-white/80"
-                          >
-                            {DEFECT_TAG_LABELS[tag] ?? tag}
-                          </span>
-                        ))}
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              rightCard.is_error ? 'bg-amberink' : 'bg-navy'
+                            }`}
+                          />
+                          {rightCard.is_error ? '红队审校失败' : '总编红队提醒'}
+                        </span>
+                        {!rightCard.is_error &&
+                          rightCard.defect_tags.slice(0, 3).map((tag) => (
+                            <span
+                              key={tag}
+                              className="text-[11px] text-ink-secondary bg-white/65 px-2 py-0.5 rounded-full border border-white/80"
+                            >
+                              {DEFECT_TAG_LABELS[tag] ?? tag}
+                            </span>
+                          ))}
                       </div>
 
                       {evalMode && (
                         <span className="font-mono text-[10.5px] text-muted tabular-nums">
-                          {rightCard.format_overflow ? '超字数' : '控字达标'} ·{' '}
-                          {rightCard.latency_ms}ms
+                          {rightCard.is_error
+                            ? `${rightCard.latency_ms}ms`
+                            : `${rightCard.format_overflow ? '超字数' : '控字达标'} · ${rightCard.latency_ms}ms`}
                         </span>
                       )}
                     </div>
+
+                    {rightCard.is_error ? (
+                      <div className="mt-3 space-y-3" onClick={(e) => e.stopPropagation()}>
+                        <p className="text-[13px] leading-[1.7] text-ink-secondary">
+                          {rightCard.error_message || '红队审校请求失败，左轨事实核查结果不受影响。'}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={Boolean(retryingCardIds[rightCard.card_id])}
+                          onClick={() => onRetryRedTeam?.(rightCard)}
+                          className="inline-flex items-center gap-1.5 text-[12.5px] font-medium px-4 py-1.5 rounded-full bg-navy text-white hover:bg-navy/90 shadow-sm transition-colors disabled:opacity-60"
+                        >
+                          {retryingCardIds[rightCard.card_id] ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.9} />
+                          )}
+                          <span>
+                            {retryingCardIds[rightCard.card_id] ? '重试中…' : '重试红队'}
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <>
 
                     <p className="mt-3 text-[13.5px] leading-[1.7] text-ink font-medium">
                       {rightCard.neutralized_proposition}
@@ -1098,6 +1198,8 @@ export function RightAuditPane({
                         feedback={feedbackMap[rightCard.card_id]}
                         onSetFeedback={onSetFeedback}
                       />
+                    )}
+                      </>
                     )}
                   </article>
                 </div>
