@@ -1,0 +1,184 @@
+import { callLLMJson, LEFT_AUDIT_RESPONSE_SCHEMA } from '../adapters/llmClient';
+import {
+  ApiConfig,
+  LeftAuditCard,
+  LeftAuditStatus,
+  Sentence,
+  SourceDoc,
+  TokenUsage,
+} from '../adapters/types';
+import {
+  repairUnclosedPunctuation,
+  validateEvidenceList,
+} from './guardrails';
+
+export const LEFT_AUDIT_SYSTEM_PROMPT = `你是一名克制、精准的深度报道事实核查编辑。严格以【原始资料列表】为唯一事实基准，核查【待审句子】是否存在事实失真、信源越界或过度推断。
+
+铁律：
+1. 绝对闭卷：严禁使用背景常识脑补原始资料未提及的任何细节（赛事等级、技术机制、机构头衔等）。
+2. 禁止洁癖式挑刺：新闻导语允许合理压缩、信息取舍和等价换算。只要未造成事实歪曲、范围扩大、方向颠倒或无中生有，必须判 VERIFIED。
+3. 多信源冲突红线：若多份原始资料存在相互矛盾的表述（如官方声明 vs 员工举证），草稿仅采信单方写成客观定论，或把外媒匿名传闻升级为官方证实，必须判 ATTRIBUTION_ERROR，并在 evidence_list 中同时摘录冲突双方的原句。
+4. 证据红线：evidence_list 中每条对象的 verbatim_quote 必须 100% 逐字逐标点复制自对应 source_id 原始资料的连续原句，严禁插入“另据”等过渡词或改动引号；无依据时传空数组 []。
+5. 最小修改红线：suggested_fix 必须在待审句子的原有句式上做最小外科手术修改，严禁整段复读原始资料；若为 VERIFIED 则传 null。
+
+严格输出如下 JSON，不要输出任何 Markdown 之外的多余说明：
+{
+  "claim_id": "string",
+  "status": "VERIFIED | DETAIL_DRIFT | ATTRIBUTION_ERROR | OVERCLAIM | UNSUPPORTED",
+  "evidence_list": [
+    {
+      "source_id": "string",
+      "verbatim_quote": "string (100%逐字复制连续原句)"
+    }
+  ],
+  "error_reason": "string (不超过2句话，VERIFIED时为空字符串)",
+  "suggested_fix": "string | null (基于原句式的最小改动，VERIFIED时为null)"
+}`;
+
+interface RawLeftAuditOutput {
+  claim_id?: string;
+  status?: LeftAuditStatus;
+  evidence_list?: Array<{ source_id: string; verbatim_quote: string }>;
+  error_reason?: string;
+  suggested_fix?: string | null;
+}
+
+const VALID_STATUSES = new Set<LeftAuditStatus>([
+  'VERIFIED',
+  'DETAIL_DRIFT',
+  'ATTRIBUTION_ERROR',
+  'OVERCLAIM',
+  'UNSUPPORTED',
+]);
+
+function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  return {
+    prompt_tokens: a.prompt_tokens + b.prompt_tokens,
+    completion_tokens: a.completion_tokens + b.completion_tokens,
+  };
+}
+
+/**
+ * Audit a single sentence against all source documents (closed-book),
+ * then enforce two-tier verbatim substring guardrails with 1 silent retry on failure.
+ */
+export async function auditSingleSentence(params: {
+  config: ApiConfig;
+  sentence: Sentence;
+  sources: SourceDoc[];
+  claimId: string;
+}): Promise<LeftAuditCard> {
+  const { config, sentence, sources, claimId } = params;
+  const start = performance.now();
+
+  const sourceBlock = sources
+    .map((s) => `【${s.source_id}：${s.title}】\n${s.content}`)
+    .join('\n\n');
+
+  const userPrompt = `【原始资料列表】
+${sourceBlock}
+
+【待审句子】（claim_id=${claimId}）
+${sentence.text}
+
+请按系统提示要求返回严格 JSON。`;
+
+  const firstRes = await callLLMJson<RawLeftAuditOutput>({
+    config,
+    tier: 'audit',
+    systemPrompt: LEFT_AUDIT_SYSTEM_PROMPT,
+    userPrompt,
+    temperature: 0.1,
+    responseSchema: LEFT_AUDIT_RESPONSE_SCHEMA,
+  });
+
+  let totalUsage: TokenUsage = firstRes.usage;
+  let raw = firstRes.data ?? {};
+  let rawEvidence = Array.isArray(raw.evidence_list) ? raw.evidence_list : [];
+
+  let validation = validateEvidenceList(rawEvidence, sources);
+  let retriedOnce = false;
+  let guardrailStatus: LeftAuditCard['quote_guardrail_status'] = 'PASSED';
+
+  // Silent 1-time retry if any verbatim_quote fails Tier 1 & Tier 2 substring verification
+  if (!validation.allPassed) {
+    retriedOnce = true;
+    const failedSummary = validation.failedItems
+      .map(
+        (f) =>
+          `- source_id="${f.source_id}", 不匹配的摘录="${f.verbatim_quote}"`
+      )
+      .join('\n');
+
+    const retryPrompt = `${userPrompt}
+
+【系统硬校验告警】
+你上一次返回的以下 evidence_list 条目未能通过逐字子串比对，请回到【原始资料列表】重新逐字逐标点精确复制原句（严禁删改字词、严禁跨段拼接、严禁插入过渡词）；如果原始资料中根本没有对应句子，请将该条移除或返回空数组 []：
+${failedSummary}
+
+请修正后重新输出完整合法 JSON。`;
+
+    try {
+      const retryRes = await callLLMJson<RawLeftAuditOutput>({
+        config,
+        tier: 'audit',
+        systemPrompt: LEFT_AUDIT_SYSTEM_PROMPT,
+        userPrompt: retryPrompt,
+        temperature: 0.0,
+        responseSchema: LEFT_AUDIT_RESPONSE_SCHEMA,
+      });
+      totalUsage = addUsage(totalUsage, retryRes.usage);
+      const retryRaw = retryRes.data ?? {};
+      const retryEvidence = Array.isArray(retryRaw.evidence_list)
+        ? retryRaw.evidence_list
+        : [];
+      const retryValidation = validateEvidenceList(retryEvidence, sources);
+
+      raw = {
+        ...raw,
+        ...retryRaw,
+        evidence_list: retryEvidence,
+      };
+      validation = retryValidation;
+
+      if (retryValidation.allPassed) {
+        validation.items = validation.items.map((item) =>
+          item.guardrail_tier === 'TIER1_EXACT' ||
+          item.guardrail_tier === 'TIER2_NORMALIZED'
+            ? { ...item, guardrail_tier: 'RETRIED_FIXED' }
+            : item
+        );
+        guardrailStatus = 'RETRIED_PASSED';
+      } else {
+        guardrailStatus = 'FAILED_HALLUCINATION';
+      }
+    } catch {
+      guardrailStatus = 'FAILED_HALLUCINATION';
+    }
+  }
+
+  const status: LeftAuditStatus =
+    raw.status && VALID_STATUSES.has(raw.status) ? raw.status : 'UNSUPPORTED';
+
+  const rawSuggestedFix =
+    status === 'VERIFIED' ? null : raw.suggested_fix ?? null;
+  const repairResult = repairUnclosedPunctuation(rawSuggestedFix);
+
+  return {
+    claim_id: raw.claim_id || claimId,
+    sentence_id: sentence.id,
+    sentence_index: sentence.index,
+    sentence_text: sentence.text,
+    origin: 'LEFT_AUDIT',
+    status,
+    evidence_list: validation.items,
+    error_reason: status === 'VERIFIED' ? '' : raw.error_reason?.trim() ?? '',
+    suggested_fix: rawSuggestedFix === null ? null : repairResult.text,
+    quote_guardrail_status: guardrailStatus,
+    auto_repaired: repairResult.autoRepaired,
+    repaired_notes: repairResult.notes,
+    retried_once: retriedOnce,
+    latency_ms: Math.round(performance.now() - start),
+    tokens: totalUsage,
+  };
+}

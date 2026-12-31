@@ -1,0 +1,9 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/llm-proxy"
+  to = "/.netlify/functions/llm-proxy"
+  status = 200
