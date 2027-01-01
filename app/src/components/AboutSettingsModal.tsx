@@ -9,6 +9,7 @@ import {
   ThemePreference,
 } from '../utils/appPrefs';
 import { useAnimatedPresence } from '../utils/useAnimatedPresence';
+import { StetIconMark, StetWordmark } from './StetBrandMark';
 
 interface AboutSettingsModalProps {
   open: boolean;
@@ -252,7 +253,7 @@ export function AboutSettingsModal({
                     }
                     className="accent-[#1D4E89] w-4 h-4 rounded"
                   />
-                  <span>启动时播放 S 书写开启动画</span>
+                  <span>启动时播放方形 S 展开开启动画</span>
                 </label>
 
                 <button
@@ -274,57 +275,21 @@ export function AboutSettingsModal({
                 className="w-[72px] h-[72px] rounded-[20px] flex items-center justify-center shadow-glass-md"
                 style={{
                   background: isDark
-                    ? 'linear-gradient(145deg, rgba(42,48,62,0.8) 0%, rgba(22,26,35,0.92) 100%)'
-                    : 'linear-gradient(145deg, #FDF8F2 0%, #F2EFEA 50%, #DCE8F5 100%)',
+                    ? 'linear-gradient(180deg, rgba(39,42,50,0.9) 0%, rgba(23,25,31,0.94) 100%)'
+                    : 'linear-gradient(180deg, #F6F6F4 0%, #EAEAE7 100%)',
                   border: isDark
                     ? '1.5px solid rgba(255,255,255,0.18)'
                     : '1.5px solid rgba(255,255,255,0.95)',
                 }}
               >
-                <svg width="56" height="56" viewBox="0 0 128 128" fill="none">
-                  <path
-                    d="M 72.7 37.2 C 69.2 31.8 63.6 29.0 56.5 29.0 C 46.0 29.0 39.0 34.9 39.0 42.8 C 39.0 50.7 45.4 54.7 56.5 57.5 C 67.6 60.3 74.4 64.4 74.4 72.6 C 74.4 80.8 67.2 86.8 56.5 86.8 C 49.0 86.8 43.0 83.9 39.4 78.4"
-                    stroke={isDark ? '#EFECE6' : '#1D1D1F'}
-                    strokeWidth="8.5"
-                    strokeLinecap="round"
-                  />
-                  <circle
-                    cx="89.6"
-                    cy="84.4"
-                    r="6.6"
-                    fill={isDark ? '#EC6D5C' : '#C93B2B'}
-                  />
-                  <circle
-                    cx="47.5"
-                    cy="105"
-                    r="2.9"
-                    fill={isDark ? '#8DB8E8' : '#1D4E89'}
-                    fillOpacity="0.5"
-                  />
-                  <circle
-                    cx="64"
-                    cy="105"
-                    r="2.9"
-                    fill={isDark ? '#8DB8E8' : '#1D4E89'}
-                    fillOpacity="0.9"
-                  />
-                  <circle
-                    cx="80.5"
-                    cy="105"
-                    r="2.9"
-                    fill={isDark ? '#8DB8E8' : '#1D4E89'}
-                    fillOpacity="0.5"
-                  />
-                </svg>
+                <StetIconMark size={60} theme={effectiveTheme} />
               </div>
 
-              <div>
-                <h2 className="font-serif italic text-[26px] font-semibold text-ink leading-none">
-                  Stet<span className="text-cinnabar">.</span>
-                </h2>
-                <div className="mt-1.5 flex items-center justify-center gap-2">
+              <div className="flex flex-col items-center">
+                <StetWordmark height={42} theme={effectiveTheme} />
+                <div className="mt-1 flex items-center justify-center gap-2">
                   <span className="text-[12.5px] text-muted">
-                    深度报道双轨审校台
+                    严肃长文闭卷双轨审校台
                   </span>
                   <span className="font-mono text-[10.5px] px-2 py-0.5 rounded-full chip-neutral">
                     v0.5.1

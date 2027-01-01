@@ -603,28 +603,64 @@
   margin-left: 6px;
 }
 
-/* ========== Launch Splash SVG Signature Animations ========== */
-@keyframes splashDrawS {
+/* ========== Launch Splash Kinetic Square-S -> Stet Emblem Animations ========== */
+@keyframes splashMarkIn {
   0% {
-    stroke-dashoffset: 100;
-    opacity: 0.45;
-  }
-  10% {
-    opacity: 1;
+    opacity: 0;
+    transform: scale(0.92);
   }
   100% {
-    stroke-dashoffset: 0;
     opacity: 1;
+    transform: scale(1);
   }
 }
 
-.animate-splash-draw-s {
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  animation: splashDrawS 920ms cubic-bezier(0.32, 0.08, 0.24, 1) 140ms forwards;
+.animate-splash-mark-in {
+  transform-box: view-box;
+  transform-origin: 64px 64px;
+  animation: splashMarkIn 260ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
 }
 
-@keyframes splashDotPop {
+@keyframes splashBracketTL {
+  0% {
+    transform: translate(17px, 1.75px);
+  }
+  100% {
+    transform: translate(0px, 0px);
+  }
+}
+
+@keyframes splashBracketBR {
+  0% {
+    transform: translate(-17px, -1.75px);
+  }
+  100% {
+    transform: translate(0px, 0px);
+  }
+}
+
+@keyframes splashStrikeBar {
+  0% {
+    transform: translate(0px, 9.75px);
+  }
+  100% {
+    transform: translate(0px, 0px);
+  }
+}
+
+.animate-splash-bracket-tl {
+  animation: splashBracketTL 580ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both;
+}
+
+.animate-splash-bracket-br {
+  animation: splashBracketBR 580ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both;
+}
+
+.animate-splash-strike-bar {
+  animation: splashStrikeBar 560ms cubic-bezier(0.22, 1, 0.36, 1) 440ms both;
+}
+
+@keyframes splashStetDotPop {
   0% {
     transform: scale(0);
     opacity: 0;
@@ -639,17 +675,29 @@
   }
 }
 
-.animate-splash-dot-pop {
+.animate-splash-stet-dot-1,
+.animate-splash-stet-dot-2,
+.animate-splash-stet-dot-3 {
   transform-box: fill-box;
   transform-origin: center;
-  opacity: 0;
-  animation: splashDotPop 420ms cubic-bezier(0.22, 1.35, 0.36, 1) 980ms forwards;
 }
 
-@keyframes splashSubDot {
+.animate-splash-stet-dot-1 {
+  animation: splashStetDotPop 360ms cubic-bezier(0.22, 1.35, 0.36, 1) 940ms both;
+}
+
+.animate-splash-stet-dot-2 {
+  animation: splashStetDotPop 360ms cubic-bezier(0.22, 1.35, 0.36, 1) 1030ms both;
+}
+
+.animate-splash-stet-dot-3 {
+  animation: splashStetDotPop 360ms cubic-bezier(0.22, 1.35, 0.36, 1) 1120ms both;
+}
+
+@keyframes splashWordmarkIn {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.7);
+    transform: translateY(5px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -657,23 +705,8 @@
   }
 }
 
-.animate-splash-subdot-1 {
-  transform-box: fill-box;
-  transform-origin: center;
-  opacity: 0;
-  animation: splashSubDot 320ms cubic-bezier(0.22, 1, 0.36, 1) 1180ms forwards;
-}
-.animate-splash-subdot-2 {
-  transform-box: fill-box;
-  transform-origin: center;
-  opacity: 0;
-  animation: splashSubDot 320ms cubic-bezier(0.22, 1, 0.36, 1) 1250ms forwards;
-}
-.animate-splash-subdot-3 {
-  transform-box: fill-box;
-  transform-origin: center;
-  opacity: 0;
-  animation: splashSubDot 320ms cubic-bezier(0.22, 1, 0.36, 1) 1320ms forwards;
+.animate-splash-wordmark {
+  animation: splashWordmarkIn 360ms cubic-bezier(0.22, 1, 0.36, 1) 1160ms both;
 }
 
 @keyframes splashFadeExit {
@@ -972,16 +1005,20 @@
   .animate-accept-flash,
   .animate-toast-pop,
   .animate-pulse-subtle,
-  .animate-splash-draw-s,
-  .animate-splash-dot-pop,
-  .animate-splash-subdot-1,
-  .animate-splash-subdot-2,
-  .animate-splash-subdot-3,
+  .animate-splash-mark-in,
+  .animate-splash-bracket-tl,
+  .animate-splash-bracket-br,
+  .animate-splash-strike-bar,
+  .animate-splash-stet-dot-1,
+  .animate-splash-stet-dot-2,
+  .animate-splash-stet-dot-3,
+  .animate-splash-wordmark,
   .animate-splash-exit,
   .flip-btn-inner {
     animation: none !important;
     transition: none !important;
     opacity: 1 !important;
+    transform: none !important;
     stroke-dashoffset: 0 !important;
   }
 }
