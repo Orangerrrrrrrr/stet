@@ -19,6 +19,7 @@ import {
 } from './adapters/types';
 import { AboutSettingsModal } from './components/AboutSettingsModal';
 import { ApiConfigDrawer } from './components/ApiConfigDrawer';
+import { EmptySourcesGateModal } from './components/EmptySourcesGateModal';
 import { LaunchSplash } from './components/LaunchSplash';
 import { ActiveHighlight, LeftEditorPane } from './components/LeftEditorPane';
 import { ProjectDrawer } from './components/ProjectDrawer';
@@ -26,7 +27,7 @@ import { RightAuditPane } from './components/RightAuditPane';
 import { SourceDrawer } from './components/SourceDrawer';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { DEMO_CASES } from './data/demoCases';
-import { runAuditPipeline } from './engine/pipeline';
+import { hasValidAuditSources, runAuditPipeline } from './engine/pipeline';
 import {
   auditSingleSentence,
   buildStableSourcesPrefix,
@@ -50,6 +51,7 @@ import {
 import { ImportedDocument } from './utils/fileImporter';
 import {
   createBlankDraft,
+  createDefaultDemoProject,
   createNewProject,
   loadPersistedWorkspace,
   savePersistedWorkspace,
@@ -183,6 +185,7 @@ export default function App() {
   const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false);
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [aboutSettingsOpen, setAboutSettingsOpen] = useState(false);
+  const [emptySourcesGateOpen, setEmptySourcesGateOpen] = useState(false);
 
   // Project-based persistent workspace state
   const [workspace, setWorkspace] = useState(loadPersistedWorkspace);
@@ -702,6 +705,36 @@ export default function App() {
     ]
   );
 
+  const handleLoadDemoFromGate = useCallback(() => {
+    setEmptySourcesGateOpen(false);
+    clearTransientSelection();
+    const existingDemo = workspace.projects.find(
+      (p) => p.isDemoProject && hasValidAuditSources(p.sources)
+    );
+    if (existingDemo) {
+      setWorkspace((prev) => ({
+        ...prev,
+        activeProjectId: existingDemo.id,
+      }));
+      const targetDraft =
+        existingDemo.drafts.find((d) => d.id === existingDemo.activeDraftId) ??
+        existingDemo.drafts[0];
+      setDraftViewMode(
+        targetDraft && targetDraft.sentences.length > 0 ? 'review' : 'edit'
+      );
+      showToast(`已载入示例项目「${existingDemo.name}」`);
+      return;
+    }
+
+    const demoProject = createDefaultDemoProject();
+    setWorkspace((prev) => ({
+      projects: [demoProject, ...prev.projects],
+      activeProjectId: demoProject.id,
+    }));
+    setDraftViewMode('edit');
+    showToast(`已载入示例项目「${demoProject.name}」`);
+  }, [workspace.projects, clearTransientSelection, showToast]);
+
   // ========== Run Audit Pipeline ==========
   const handleRunAudit = useCallback(async () => {
     const targetProjectId = activeProject.id;
@@ -709,6 +742,12 @@ export default function App() {
 
     if (!activeDraft.content.trim()) {
       showToast('请先输入或导入待审稿件正文');
+      return;
+    }
+
+    // 0-Token Pre-flight Gate: closed-book verification requires at least 1 non-empty source
+    if (!hasValidAuditSources(activeProject.sources)) {
+      setEmptySourcesGateOpen(true);
       return;
     }
 
@@ -1501,6 +1540,17 @@ export default function App() {
         onChangePrefs={setPrefs}
         onReplaySplash={handleReplaySplash}
         onClose={() => setAboutSettingsOpen(false)}
+      />
+
+      {/* 0-Token Pre-flight Gate: Empty Sources Guidance Modal */}
+      <EmptySourcesGateModal
+        open={emptySourcesGateOpen}
+        onImportSources={() => {
+          setEmptySourcesGateOpen(false);
+          setSourceDrawerOpen(true);
+        }}
+        onLoadDemo={handleLoadDemoFromGate}
+        onClose={() => setEmptySourcesGateOpen(false)}
       />
 
       {/* Launch Signature Splash Animation (S write-on -> cinnabar period pop) */}

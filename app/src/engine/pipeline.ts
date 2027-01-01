@@ -137,6 +137,13 @@ async function runWithConcurrency<T>(
   await Promise.all(runners);
 }
 
+export function hasValidAuditSources(sources: SourceDoc[]): boolean {
+  return (
+    Array.isArray(sources) &&
+    sources.some((s) => typeof s?.content === 'string' && s.content.trim().length > 0)
+  );
+}
+
 export async function runAuditPipeline(
   input: PipelineInput,
   callbacks: PipelineCallbacks
@@ -153,6 +160,13 @@ export async function runAuditPipeline(
       telemetry.first_card_ms = Math.round(performance.now() - startedAt);
     }
   };
+
+  if (!hasValidAuditSources(sources)) {
+    telemetry.status = 'idle';
+    telemetry.stage = '缺少参考资料，已前置拦截（0 Token）';
+    emitTelemetry();
+    return;
+  }
 
   emitTelemetry();
 

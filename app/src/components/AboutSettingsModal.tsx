@@ -292,7 +292,7 @@ export function AboutSettingsModal({
                     严肃长文闭卷双轨审校台
                   </span>
                   <span className="font-mono text-[10.5px] px-2 py-0.5 rounded-full chip-neutral">
-                    v0.5.1
+                    v0.5.2
                   </span>
                 </div>
               </div>
