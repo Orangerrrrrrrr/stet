@@ -1,6 +1,6 @@
 # Stet（v0.4.0）阶段成果档案与 AI PM 作品集复盘底稿
 
-> **文档用途**：沉淀截至 `v0.4.0`（2026-12-31）的产品定位、四层架构决策、四轮量化评测数据与关键 A/B 证据，可直接存入 `E:\Gemini space\Antigravity\Projects\stet\docs\`，并作为大厂 AI PM 作品集（W1cwork）核心 Case Study 底稿。
+> **文档用途**：沉淀截至 `v0.5.1` 前的 `v0.4.0` 阶段里程碑（2026-12-31）：产品定位、四层架构决策、四轮量化评测数据与关键 A/B 证据，作为 AI PM 作品集核心 Case Study 底稿。
 
 ---
 
@@ -56,7 +56,7 @@
 
 ## 五、本地项目资产归档清单
 
-根目录：`E:\Gemini space\Antigravity\Projects\stet\`（已初始化 Git，最新 commit `ff83cf8`）
+根目录：`stet/`（GitHub 开源仓库，本底稿记录至 `v0.4.0` 节点 commit `ff83cf8`）
 
 - **`app/`**：`v0.4.0` 完整前端与引擎源码（Vite + React 18 + TS + Tailwind，Morning Silk/深色双主题毛玻璃，支持 OpenAI 兼容 / Gemini 原生 / 零 Key 演示三模式，内置 `netlify/functions/llm-proxy.ts` 防 SSRF 代理及 `app/release/Stet Setup 0.3.3.exe` 桌面端预览包）。
 - **`evals/`**：
