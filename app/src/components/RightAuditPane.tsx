@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
+import { isElectronDesktop } from '../adapters/desktopBridge';
 import {
   AuditDomain,
   AuditFeedback,
@@ -631,7 +632,9 @@ export function RightAuditPane({
         {/* Review Cards Stream (extra bottom padding leaves room for floating square folder) */}
         <div
           ref={scrollContainerRef}
-          className="flex-1 overflow-y-auto editorial-scroll pr-1 pb-20"
+          className={`flex-1 overflow-y-auto editorial-scroll pr-1 ${
+            isElectronDesktop() ? 'pb-20' : 'pb-32'
+          }`}
         >
           {telemetry.error_message && (
             <div className="mb-3.5 rounded-[20px] p-4 chip-cinnabar flex items-start gap-3">

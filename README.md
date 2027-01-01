@@ -5,6 +5,7 @@
 **Stet** 取自传统报刊校对符号「照原样保留」。面向自带原始资料源的严肃长文场景（**深度报道 / 学术论文 / 行研报告**），以确定性代码护栏配合克制的双轨大模型分工，完成事实核查、直接引语逐字比对与红队逻辑压测，并将最终修改决定权（**采纳修改** vs **保留原句 Stet**）交还给作者。
 
 - **在线体验（Netlify Web 版）**：https://stet-news-audit.netlify.app （内置 2 篇零 Key 演示稿件，打开即测）
+- **Windows 客户端下载**：[GitHub Releases v0.5.1](https://github.com/Orangerrrrrrrr/stet/releases/tag/v0.5.1)（提供安装版 `Stet Setup 0.5.1.exe` 与免安装便携版 `Stet 0.5.1.exe`）
 - **当前版本**：`v0.5.1`
 - **制作人**：W1cheng · MIT License
 
@@ -93,9 +94,13 @@ npx tsc -p tsconfig.netlify.json --noEmit
 npm run build
 ```
 
-### Electron 桌面端（同源可选打包）
+### Electron 桌面端（已提供预编译下载）
 
-仓库当前默认通过 Netlify 发布 Web 版，GitHub Releases 暂未附带预编译 `.exe`。如需本地体验或自行打包 Windows 桌面版：
+可直接前往 [GitHub Releases v0.5.1](https://github.com/Orangerrrrrrrr/stet/releases/tag/v0.5.1) 下载完整 Windows 客户端（免浏览器 CORS、支持系统 `safeStorage` 加密存 Key、右下角无平台徽标遮挡）：
+- `Stet Setup 0.5.1.exe` — Windows NSIS 安装版
+- `Stet 0.5.1.exe` — Windows 免安装便携版
+
+如需本地开发或自行打包：
 
 ```bash
 cd app

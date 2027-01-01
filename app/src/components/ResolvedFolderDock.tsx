@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Eye, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import { isElectronDesktop } from '../adapters/desktopBridge';
 import {
   CardResolution,
   CardResolutionAction,
@@ -170,10 +171,14 @@ export function ResolvedFolderDock({
     onSetOpen(!open);
   };
 
+  const isDesktop = isElectronDesktop();
+
   return (
     <div
       ref={dockContainerRef}
-      className="pointer-events-none fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5"
+      className={`pointer-events-none fixed right-5 z-40 flex flex-col items-end gap-2.5 ${
+        isDesktop ? 'bottom-5' : 'bottom-[68px]'
+      }`}
     >
       {/* Expanded Category Detail Popover */}
       {popoverPresence.rendered && activeList.length > 0 && activeConfig && (
